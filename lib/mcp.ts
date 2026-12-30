@@ -130,7 +130,8 @@ async function run(method: string, params: Obj, ctx: McpContext | undefined, byt
       const text = await readResource(params.uri, ctx?.headers);
       // (-32002 until 2025-11-25, -32602 since)
       if (text === null) throw new RpcError(-32602, `Resource not found: ${shown(params.uri)}`);
-      return { value: { contents: [text] }, keep: true };
+      // (what could not be read now, or was over the limit, is asked for again: never kept)
+      return { value: { contents: [text] }, keep: !text.text.startsWith('{"error":') };
     }
     case "prompts/list": return { value: { prompts: (await import("@/lib/mcp-guide")).PROMPTS }, keep: true };
     case "prompts/get": {
