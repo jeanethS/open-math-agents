@@ -44,15 +44,20 @@ case $url in
   *actions/artifacts\?name=bv-[0-6]\&*)
     [[ -z ${SHARD_ZIPS:-} ]] || { k=${url#*name=bv-}; jq -r "$jq" <<< "{\"artifacts\":[{\"id\":10${k%%&*},\"expired\":false,\"workflow_run\":{\"id\":17}}]}"; exit 0; } ;;&
   *actions/artifacts\?name=bv-0*)
-    if [[ ${EARLY_FIXTURE:-} == yes ]]; then body='{"artifacts":[{"id":2,"expired":false,"workflow_run":{"id":7}}]}'
+    if [[ ${EARLY_FIXTURE:-} == yes ]]; then
+      # The largest ID is older. Among uploads in the same second, 10 wins over 3 and 2.
+      body='{"artifacts":[
+        {"id":11,"created_at":"2026-12-30T12:26:02Z","expired":false,"workflow_run":{"id":18}},
+        {"id":3,"created_at":"2026-12-30T12:38:56Z","expired":false,"workflow_run":{"id":6}},
+        {"id":10,"created_at":"2026-12-30T12:38:56Z","expired":false,"workflow_run":{"id":7}},
+        {"id":2,"created_at":"2026-12-30T12:38:56Z","expired":false,"workflow_run":{"id":17}}]}'
     else body='{"artifacts":[]}'; fi ;;
   *actions/artifacts\?name=*) body='{"artifacts":[]}' ;;
-  */actions/runs/7) body='{"id":7,"path":".github/workflows/batch-check.yml","head_branch":"main","event":"schedule","repository":{"full_name":"o/r"},"head_repository":{"full_name":"o/r"}}' ;;
-  */actions/runs/17) body='{"id":17,"path":".github/workflows/batch-check.yml","head_branch":"main","event":"schedule","repository":{"full_name":"o/r"},"head_repository":{"full_name":"o/r"}}' ;;
+  */actions/runs/[67]|*/actions/runs/1[78]) body='{"id":'"${url##*/}"',"path":".github/workflows/batch-check.yml","head_branch":"main","event":"schedule","repository":{"full_name":"o/r"},"head_repository":{"full_name":"o/r"}}' ;;
   */actions/runs/8) body='{"id":8,"path":".github/workflows/batch-check.yml","head_branch":"main","event":"pull_request","repository":{"full_name":"o/r"},"head_repository":{"full_name":"o/r"}}' ;;
   */actions/artifacts/1/zip) cat "${CHECKPOINT_ZIP:-$FAKE/prev/prev.zip}"; exit 0 ;;
   */actions/artifacts/10[0-6]/zip) k=${url%/zip}; k=${k##*/10}; sleep "0.$(( 6 - k ))"; cat "$SHARD_ZIPS/$k.zip"; exit 0 ;;
-  */actions/artifacts/2/zip) cat "$FAKE/prev/prev.zip"; exit 0 ;;
+  */actions/artifacts/[23]/zip|*/actions/artifacts/1[01]/zip) cat "$FAKE/prev/prev.zip"; exit 0 ;;
   *check-proof.yml/runs\?status=*)
     # FAIL_FIRST: the first attempt of every slice of that status fails; FAIL_ALWAYS: every attempt does
     if [[ -n ${FAIL_ALWAYS:-} && $url == *status=$FAIL_ALWAYS* ]]; then exit 1; fi
@@ -104,7 +109,8 @@ early_seed() {
 }
 early_seed yes
 [[ -f "$T/early/census/rej.tsv" && -f "$T/early/shard/done.tsv" ]]
-! grep -qE '/actions/runs/9|/actions/artifacts/(8|9)/zip|check-proof.yml' "$T/calls"
+grep -q '/actions/artifacts/10/zip$' "$T/calls" || { echo 'wrong shard artifact'; cat "$T/calls"; exit 1; }
+if grep -qE '/actions/runs/9|/actions/artifacts/(2|3|8|9|11)/zip|check-proof.yml' "$T/calls"; then cat "$T/calls"; exit 1; fi
 rm -rf "$T/early"
 if early_seed no-shard; then echo 'accepted an incomplete early seed'; exit 1; fi
 : > "$T/calls"

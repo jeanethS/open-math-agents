@@ -68,7 +68,9 @@ newest() {  # $1 artifact name, $2 directory: 0 read, 1 failed, 2 no trusted art
       if (( $(date -u +%s) >= ARTIFACT_DEADLINE )); then
         echo "census: warning: artifact budget spent, $1 not read" >&2; return 1
       fi
-      A=$(timeout 30 gh api "repos/$REPO/actions/artifacts?name=$1&per_page=10&page=$page" --jq '.artifacts[] | [.id, .workflow_run.id, .expired] | @tsv') && break
+      # A later upload can have a smaller ID. Order each page by creation time, using ID only to break ties.
+      A=$(timeout 30 gh api "repos/$REPO/actions/artifacts?name=$1&per_page=10&page=$page" \
+        --jq '.artifacts | sort_by([.created_at, .id]) | reverse[] | [.id, .workflow_run.id, .expired] | @tsv') && break
       if (( TRY == 3 )); then echo "census: warning: cannot list artifacts named $1, skipped" >&2; return 1; fi
       sleep $(( ${CENSUS_RETRY_PAUSE:-10} * TRY ))
     done
