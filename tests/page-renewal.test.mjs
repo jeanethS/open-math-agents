@@ -173,9 +173,13 @@ test("the home page of an earlier week that vinext still holds, or that was rend
   reply = { body: page(OLD), headers: { "x-vinext-cache": "MISS" } };
   assert.ok(gone((await one.get("/")).body));
   assert.equal(stored.size, 0, "a render across midnight is not stored");
-  now = Date.parse("2027-01-04T00:01:05Z");   // (and not a minute later either, under a new time)
-  assert.ok(gone((await one.get("/")).body));
-  assert.equal(stored.size, 0);
+  // (nor later, under a new time: the week is read from the page as it leaves, not from the clock of a grace period)
+  for (const at of ["2027-01-04T00:01:05Z", "2027-01-04T00:04:59.999Z", "2027-01-04T00:05:00Z", "2027-01-04T00:05:00.001Z", "2027-01-04T03:00:00Z"]) {
+    now = Date.parse(at);
+    assert.ok(gone((await one.get("/")).body), at);
+    assert.equal(stored.size, 0, at);
+  }
+  now = Date.parse("2027-01-04T00:01:05Z");
   // this week's page: as it is, stored, and served from the store
   reply = { body: page(NEW), headers: { "x-vinext-cache": "MISS" } };
   const fresh = await one.get("/");

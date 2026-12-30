@@ -250,7 +250,7 @@ async function rscRoute(req: Request, url: URL, env: unknown, ctx: ExecutionCont
     r.headers.set("x-page-cache", stale ? "STALE" : "HIT");
     return r;
   }
-  const res = await thisWeekOnly(await render(req, env, ctx, marked), url.pathname);
+  const res = thisWeekOnly(await render(req, env, ctx, marked), url.pathname);
   rscStore(url, res, key, cache, ctx);
   return res;
 }
@@ -574,21 +574,37 @@ function beforeThisWeek(r: Response, path: string): boolean {
 // the page (fresh for a minute, then served old for as long as the isolate lives) and a render that began before Monday and ended after it
 // carry last week's mark. Such an answer is never stored, and the visitor who gets it gets it with the mark emptied: app/globals.css then
 // shows "All time" alone. The emptied mark is as long as a day, so a navigation payload keeps its form.
-const WEEK_MARK = /(data-week(?:="|\\?":\\?"))(\d{4}-\d\d-\d\d)/g, NO_WEEK = "0000-00-00", WEEK_WATCH_MS = 5 * 60_000;
+const WEEK_MARK = /(data-week(?:="|\\?":\\?"))(\d{4}-\d\d-\d\d)/g, NO_WEEK = "0000-00-00";
 const weekDay = (now: number) => new Date(weekBegan(now)).toISOString().slice(0, 10);
 function oldWeek(text: string, now = Date.now()): boolean {
   const day = weekDay(now);
   for (const m of text.matchAll(WEEK_MARK)) if (m[2] !== day) return true;
   return false;
 }
-/** The answer for the visitor, with an older week's mark emptied. Read only when it can be old: vinext's old copy, or the week's first minutes. */
-async function thisWeekOnly(res: Response, path: string): Promise<Response> {
-  const now = Date.now();
-  if (path !== "/" || res.status !== 200 || !res.body || !/^text\/(html|x-component)/.test(res.headers.get("content-type") ?? "") || !(isStale(res) || now - weekBegan(now) < WEEK_WATCH_MS)) return res;
-  const day = weekDay(now), text = await res.text();
-  const r = new Response(text.replace(WEEK_MARK, (all, head, was) => (was === day ? all : `${head}${NO_WEEK}`)), res);
-  r.headers.delete("content-length");
-  return r;
+/** The home page for the visitor, with an older week's mark emptied, whatever made the answer and however late it ends: each piece is read
+ * as it leaves, against the week of that moment. Nothing is held back but an unfinished tag or row (a mark has no ">" and no line end). */
+function thisWeekOnly(res: Response, path: string): Response {
+  const type = /^text\/(html|x-component)/.exec(res.headers.get("content-type") ?? "")?.[1];
+  if (path !== "/" || res.status !== 200 || !res.body || !type || res.headers.has("content-encoding")) return res;
+  const end = type === "html" ? ">" : "\n", from = new TextDecoder("utf-8", { ignoreBOM: true }), to = new TextEncoder();
+  const clean = (s: string) => { const day = weekDay(Date.now()); return s.replace(WEEK_MARK, (all, head, was) => (was === day ? all : `${head}${NO_WEEK}`)); };
+  let held = "";
+  const out = new Response(res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(bytes, c) {
+      const s = from.decode(bytes, { stream: true }), cut = s.lastIndexOf(end) + 1;
+      if (!cut) { held += s; return; }
+      c.enqueue(to.encode(clean(held + s.slice(0, cut))));
+      held = s.slice(cut);
+    },
+    flush(c) {
+      const rest = held + from.decode();
+      if (rest) c.enqueue(to.encode(clean(rest)));
+    },
+  })), res);
+  // (the body may differ from the one these were made for)
+  out.headers.delete("content-length");
+  out.headers.delete("etag");
+  return out;
 }
 async function cachedPage(cache: Cache, key: Request, path: string): Promise<Response | undefined> {
   let hit: Response | undefined;
@@ -931,7 +947,7 @@ async function route(req: Request, env: unknown, ctx: ExecutionContext): Promise
       r.headers.delete(FRESH_UNTIL);
       return r;
     }
-    const res = await thisWeekOnly(await render(req, env, ctx, marked && !bot), url.pathname);
+    const res = thisWeekOnly(await render(req, env, ctx, marked && !bot), url.pathname);
     const stored = store(req, url, res, bot, key, cache, ctx);
     if (stored) share(env, url, res, bot || marked, cache, ctx);
     if (!stored && isStale(res) && claim(key.url)) {
