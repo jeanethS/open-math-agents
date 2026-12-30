@@ -10,6 +10,9 @@ import { STEP_RE } from "@/lib/steps";
 
 export type Fresh = "open" | { closed: string } | { beside: string };
 const READ_MS = 1500;
+/** From this age of the solved list on, what is drawn is asked of the database (above); and no step is handed out, as a problem above it may be
+ * closed by reductions that only the ledger puts together. */
+export const LATE_MS = 300_000, STEPS_MS = 1_200_000;
 
 /** The hypotheses beside this step and beside each step above it (a reduction has at most four). */
 export function besides(id: string): string[] {

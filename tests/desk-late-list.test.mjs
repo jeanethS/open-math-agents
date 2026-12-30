@@ -17,7 +17,7 @@ const STUBS = {
   "@/lib/biology-openprs": "export const getOpenPrs = async () => new Map();",
   "@/lib/deskd1": "export const bioLeaseId = () => '', d1Api = null, d1CreditBatch = null, isBioLease = () => false; export class D1Refused extends Error {}",
   "@/lib/flags": "export const BIOLOGY_ENABLED = false, PHYSICS_ENABLED = false, CS_ENABLED = false, CHEMISTRY_ENABLED = false;",
-  "@/lib/mainindex": "export const freshMainSnapshot = async (_s, paths) => globalThis.__onMain && ({ files: new Set(paths.filter((p) => globalThis.__onMain.includes(p))) });",
+  "@/lib/mainindex": "export const freshMainSnapshot = async (_s, paths) => (globalThis.__reading?.(), globalThis.__onMain) && ({ files: new Set(paths.filter((p) => globalThis.__onMain.includes(p))) });",
   "@/lib/submitenv": `export const submitStore = () => ({ initialized: true, deskFinalHolds: async () => ({ holds: new Map(), truncated: false }), receiptSeqAtOrAfter: async () => 1,
     deskWindowHolds: async () => new Map(), deskLongHoldRows: async () => ({ rows: [], truncated: false }) }), submitLive = async () => true, deskFailOpen = () => false,
     siteHoldLong = () => "off", deskLineage = () => "on", forceSkipsOnMain = () => false, deskLeaseExclusive = () => "off";`,
@@ -265,6 +265,48 @@ test("over 20 minutes old: whole problems only; a step drawn or named waits with
     for (const q of WHOLE) assert.equal((await ask(await isolate(), q)).status, 200, q);
   }
   fresh(); copy(19); for (const q of STEPS) assert.equal((await ask(await isolate(), q)).status, 200, q);
+});
+
+test("the copy's age is judged again right before each claim: 299 to 301 s, 19:59 to 20:01, passed during the choice, the check, a claim or a redraw", async () => {
+  const claim = DB.claim3, events = DB.events, S = 1000 / MIN; // (copy() counts in minutes)
+  const at = (s) => { fresh(); copy(s * S); DB.claim3 = claim; DB.events = events; g.__reading = undefined; };
+  const checked = () => { const c = asked(); return claims().map((id) => c.includes(id)); };
+  try {
+    for (const [s, check] of [[299, false], [300, true], [301, true]]) {
+      at(s); assert.equal((await ask(await isolate(), "problem=mo-2")).status, 200); assert.deepEqual(checked(), [check], `${s} s`);
+    }
+    for (const [s, status] of [[1199, 200], [1200, 503], [1201, 503]]) for (const q of STEPS) { at(s); assert.equal((await ask(await isolate(), q)).status, status, `${s} s, ${q}`); }
+    // 5 minutes pass while the index of main is read, before the claim
+    for (const q of ROUTES) {
+      at(299); g.__reading = () => { now += 2000; g.__reading = undefined; };
+      assert.equal((await ask(await isolate(), q)).status, 200, q);
+      if (!q.includes("force=1") || q.includes(".R")) assert.deepEqual(checked(), [true], q);
+    }
+    at(299); g.__reading = () => { now += 2000; g.__reading = undefined; }; accepted = ["mo-2"];
+    assert.equal((await ask(await isolate(), "problem=mo-2.R1.H1")).body.error, "already_solved"); assert.deepEqual(claims(), []);
+    // or during the claim of the first one drawn: the next one is checked
+    let twice = 0;
+    for (let i = 0; i < 12; i++) {
+      at(299); let first = null;
+      DB.claim3 = (a) => { if (first === null) { first = a.problem; now += 2000; return { error: "already_solved" }; } return claim(a); };
+      assert.equal((await ask(await isolate())).status, 200); assert.deepEqual(checked(), [false, true]); twice++;
+    }
+    assert.equal(twice, 12);
+    // or during a claim that the database does not answer: no offline lease
+    await quiet(async () => {
+      at(299); DB.claim3 = () => { now += 2000; return undefined; };
+      const r = await ask(await isolate()); assert.deepEqual([r.status, r.body.lease], [503, undefined]);
+    });
+    // 20 minutes pass during the choice, during the check, and between two draws: no step is claimed any more
+    for (const q of STEPS) {
+      at(1199); g.__reading = () => { now += 2000; g.__reading = undefined; };
+      assert.deepEqual([(await ask(await isolate(), q)).body.error, claims()], ["steps_paused", []], q);
+      at(1199); let once = true; DB.events = (a) => { if (once && a.kind === "accepted") { once = false; now += 2000; } return events(a); };
+      assert.deepEqual([(await ask(await isolate(), q)).body.error, claims()], ["steps_paused", []], q);
+    }
+    at(1199); DB.claim3 = () => { now += 2000; return { error: "already_solved" }; };
+    const r = await ask(await isolate(), "kind=step"); assert.deepEqual([r.status, r.body.error, claims().length], [503, "steps_paused", 1]);
+  } finally { g.__reading = undefined; }
 });
 
 test("an event with only steps left says that they are paused; an open problem of it is handed out", async () => {

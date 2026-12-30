@@ -1121,17 +1121,14 @@ export function getStats(reader: "desk"): Promise<DeskSolved | null>;
 export function getStats(reader?: "desk"): Promise<Stats | DeskSolved | null> {
   return reader === "desk" && liveCopyOn() ? deskSolved() : withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
 }
-type DeskSolved = Pick<Stats, "solved"> & { late?: boolean; stepsPaused?: boolean };
+type DeskSolved = Pick<Stats, "solved"> & { at?: number };
 /** A copy of the statistics' last copy, kept two days: what is solved stays solved, so the desk skips it however long no newer one is made. */
 const FLOOR_KEY = "desk-solved-floor", FLOOR_MS = 48 * 3_600_000;
-/** Over this age no step is handed out: a problem above it may be closed by reductions that only the ledger puts together. */
-const STEPS_MS = 1_200_000;
 let DESK_UNION: { base: Stats["solved"]; other: number; solved: Stats["solved"] } | null = null;
 /**
  * (LIVE_COPY) The desk's solved list, never from the ledger (30 Dec 2026: nearly every /api/desk/next answered 503, error 1102: the copy was over
  * 5 minutes old and the request built the ledger): the newer of the two copies, whatever its age up to two days, with what only the older one
- * has. late (over 5 minutes old): what the desk draws is asked of the database once more just before its lease (lib/deskclosed.ts). Null
- * without any: nothing is handed out.
+ * has. at: the newer one's date, for the desk to judge its age when it matters (lib/deskclosed.ts). Null without any: nothing is handed out.
  */
 async function deskSolved(): Promise<DeskSolved | null> {
   const of = async (key: string) => {
@@ -1149,8 +1146,7 @@ async function deskSolved(): Promise<DeskSolved | null> {
     if (more) DESK_UNION = { base, other, solved: more.length ? [...base, ...more] : base };
     else FLOOR_SEEN.at = 0; // (tried again in a minute)
   }
-  const age = Date.now() - newest.at;
-  return { solved: other && DESK_UNION?.base === base ? DESK_UNION.solved : base, late: age >= MERGE_TTL, stepsPaused: age >= STEPS_MS };
+  return { solved: other && DESK_UNION?.base === base ? DESK_UNION.solved : base, at: newest.at };
 }
 /** The second copy's date, looked at once a minute by an isolate. */
 let FLOOR_SEEN = { at: 0, read: 0 };
