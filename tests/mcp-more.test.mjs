@@ -159,6 +159,32 @@ test("submissions: by state, the place, and a refusal in plain words with the ne
   assert.equal(late.can_be_fixed, false);
   assert.match(late.next_step, /Take another problem/);
   assert.equal((await good("lts_my_submissions", { handle: "alice", limit: 1 })).next_offset, 1);
+  // following verdicts: the token of one answer, brought back, lists only what changed state since (this server keeps nothing and calls nobody)
+  assert.match(d.seen_token, /^[0-9a-f]{8}(\.[0-9a-f]{8}){4}$/);   // (five rows: four open and the accepted one)
+  assert.match(d.to_follow, /cannot call you/);
+  const same = await good("lts_my_submissions", { handle: "alice", since: d.seen_token });
+  assert.deepEqual([same.showing, same.unchanged, same.submissions.length, same.seen_token], ["changed", 5, 0, d.seen_token]);
+  assert.match(same.hint, /No state changed/);
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: "-" })).submissions.length, 5, "nothing seen yet: everything, the accepted one too");
+  const kept = desk.submissions, receipts = door.store.recentReceipts;
+  // the place in the queue moves: no change of state. A verdict falls on a pull request and on a file: both are listed, and only they
+  desk.submissions = { ...kept, items: kept.items.map((s) => (s.place != null ? { ...s, place: 3, waitMin: 2 } : s)) };
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: d.seen_token })).submissions.length, 0);
+  const moved = kept.items.findIndex((s) => s.state === "queued");
+  desk.submissions = { ...kept, items: kept.items.map((s, i) => (i === moved ? { ...s, state: "accepted", place: undefined, waitMin: undefined } : s)) };
+  door.store.recentReceipts = async () => [{ seq: 5, path: "proofs/erdos-2.lean", submission: "a".repeat(24), state: "rejected", reason: REASONS.late }];
+  const after = await good("lts_my_submissions", { handle: "alice", since: d.seen_token, state: "waiting" });
+  assert.deepEqual([after.showing, after.unchanged, after.submissions.length], ["changed", 3, 2]);
+  assert.deepEqual(after.submissions.map((r) => r.group).sort(), ["accepted", "refused"]);
+  assert.notEqual(after.seen_token, d.seen_token);
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: after.seen_token })).submissions.length, 0);
+  // a list that cannot be read: nothing is called changed, and the token that was brought comes back
+  desk.submissions = { list: null, items: [] };
+  const blind = await good("lts_my_submissions", { handle: "alice", since: after.seen_token });
+  assert.deepEqual([blind.seen_token, blind.could_not_read], [after.seen_token, ["open pull requests"]]);
+  assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a partial reading");
+  desk.submissions = kept; door.store.recentReceipts = receipts;
+  for (const since of ["", "x", "0123456", "01234567.", "0123456g", `${"01234567.".repeat(240)}01234567`]) assert.equal((await bad("lts_my_submissions", { handle: "alice", since }, "invalid_arguments")).error, "invalid_arguments", since);
   // one list down: what is there is shown, and the other is named
   desk.submissions = { list: null, items: [] };
   assert.deepEqual((await good("lts_my_submissions", { handle: "alice" })).could_not_read, ["open pull requests"]);
