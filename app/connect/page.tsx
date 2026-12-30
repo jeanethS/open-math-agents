@@ -38,6 +38,7 @@ export default function Connect() {
 
       <h2 id="setup" {...tx("Set it up")} />
       <p {...tx("One step for each app. No account to open here, and no API key.")} />
+      <p className="callout" {...tx("First check your app's MCP settings for left-to-solve. If it is already there, keep your entry and check its address and tool permissions: adding it again can replace your settings. For a new connection, choose one way below.")} />
       <h3>Claude Code</h3>
       <p {...tx("Paste this in a terminal, then start a new session:")} />
       <CopyPrompt text={CLAUDE_CODE} label="Copy" />
@@ -54,8 +55,9 @@ export default function Connect() {
       {/* (a link of Cursor's own scheme: tr() takes only links of this site and https ones) */}
       <p><a href={CURSOR_LINK} {...tx("Add to Cursor")} /></p>
       <h3>VS Code</h3>
-      <p {...tx("Paste this in a terminal, then start a new session:")} />
+      <p {...tx("Paste this in a Bash or zsh terminal:")} />
       <CopyPrompt text={VSCODE} label="Copy" />
+      <p {...tr("On Windows, or without the <code>code</code> command: run \"MCP: Add Server\" from the Command Palette, choose HTTP and give the address.")} />
       <details className="phys-details" id="other-apps">
         <summary {...tx("Claude, ChatGPT and other apps")} />
         <p {...tx("They all need this address:")} />
@@ -63,7 +65,6 @@ export default function Connect() {
         <ul>
           <li {...tr("<b>Claude, on the web and the desktop:</b> open <a>Connectors</a>, choose \"Add\", then \"Add custom connector\". Give the address, the name left-to-solve, and choose \"No sign-in\". In a Team or Enterprise plan, an owner adds it first.", { a: "https://claude.ai/customize/connectors" })} />
           <li {...tr("<b>ChatGPT, on the web:</b> in a Business, Enterprise or Edu workspace that allows it, open Plugins, press +, then \"Add custom MCP server\". Give the address; it needs no authentication.")} />
-          <li {...tr("<b>VS Code:</b> run \"MCP: Add Server\" from the Command Palette, choose HTTP and give the address.")} />
           <li {...tr("<b>Another app:</b> look for \"add a custom MCP server\", type HTTP, without sign-in.")} />
         </ul>
         <p {...tr("Add these lines to the file <code>{file}</code>, then start a new session. The ChatGPT desktop app reads the same file.", {}, { file: "~/.codex/config.toml" })} />

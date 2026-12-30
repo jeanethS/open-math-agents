@@ -86,7 +86,12 @@ test("every set-up gives the server's own address, and no header", () => {
   assert.equal(link.protocol + "//" + link.host + link.pathname, "cursor://anysphere.cursor-deeplink/mcp/install");
   assert.equal(link.searchParams.get("name"), "left-to-solve");
   assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url: MCP_URL });
+  assert.equal(VSCODE, `code --add-mcp '{"name":"left-to-solve","type":"http","url":"${MCP_URL}"}'`);
   const page = read("app/connect/page.tsx"), folded = page.indexOf("<details");
+  // Adding a server again can replace an entry the person has set up: the warning stands before the first command.
+  const warned = page.indexOf("adding it again can replace your settings");
+  assert.ok(warned > 0 && warned < page.indexOf("text={CLAUDE_CODE}"), "the warning comes before the set-up steps");
+  assert.match(page, /Bash or zsh terminal[\s\S]{0,200}text=\{VSCODE\}[\s\S]{0,300}MCP: Add Server/, "VS Code: the shell is named, and the menu way stands next to the command");
   for (const use of ["text={CLAUDE_CODE}", "text={CODEX_ADD}", "text={GEMINI}", "href={CURSOR_LINK}", "text={VSCODE}"]) {
     const at = page.indexOf(use);
     assert.ok(at > 0 && at < folded, `${use} is in the set-up, before the folded list`);
