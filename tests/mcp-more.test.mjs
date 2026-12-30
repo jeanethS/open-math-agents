@@ -5,7 +5,7 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { desk, door, rpc, switches, tool } from "./mcp_stub.mjs";
-import { more } from "./mcp_more_stub.mjs";
+import { clearDesk, more } from "./mcp_more_stub.mjs";
 
 console.error = () => {};
 const { MORE_TOOLS, ANSWER_MAX, levelFor } = await import("../lib/mcp-more.ts");
@@ -27,7 +27,7 @@ beforeEach(() => {
   more.board = [leader("Bob", 90, 9), leader("Alice", 37, 3), leader("carol", 37, 1), leader("dan", 1, 1)];
   Object.assign(desk, { solved: [], onMain: [], outcomes: {}, crowd: {}, down: false, submissions: { list: { at: "2026-12-30T08:05:00Z", queue: more.queue, prs: [] }, items: [] } });
   desk.events.length = desk.leases.length = 0;
-  door.store = { recentReceipts: async () => [], receiptsAfter: async () => [], submission: async () => null, deskWindowHolds: async () => new Map() };
+  door.store = { recentReceipts: async () => [], receiptsAfter: async () => [], submission: async () => null, ...clearDesk() };
 });
 
 const REASONS = { fixable: "lint: proofs/wiki-1.lean: 'sorry' is not allowed", late: "already on main: another proof of this problem was merged first" };
@@ -159,6 +159,47 @@ test("submissions: by state, the place, and a refusal in plain words with the ne
   assert.equal(late.can_be_fixed, false);
   assert.match(late.next_step, /Take another problem/);
   assert.equal((await good("lts_my_submissions", { handle: "alice", limit: 1 })).next_offset, 1);
+  // following verdicts: the token of one answer, brought back, lists only what changed state since (this server keeps nothing and calls nobody)
+  assert.match(d.seen_token, /^[0-9a-f]{8}(\.[0-9a-f]{8}){4}$/);   // (five rows: four open and the accepted one)
+  assert.match(d.to_follow, /cannot call you/);
+  const same = await good("lts_my_submissions", { handle: "alice", since: d.seen_token });
+  assert.deepEqual([same.showing, same.unchanged, same.submissions.length, same.seen_token], ["changed", 5, 0, d.seen_token]);
+  assert.match(same.hint, /No state changed/);
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: "-" })).submissions.length, 5, "nothing seen yet: everything, the accepted one too");
+  const kept = desk.submissions, receipts = door.store.recentReceipts;
+  // the place in the queue moves: no change of state. A verdict falls on a pull request and on a file: both are listed, and only they
+  desk.submissions = { ...kept, items: kept.items.map((s) => (s.place != null ? { ...s, place: 3, waitMin: 2 } : s)) };
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: d.seen_token })).submissions.length, 0);
+  const moved = kept.items.findIndex((s) => s.state === "queued");
+  desk.submissions = { ...kept, items: kept.items.map((s, i) => (i === moved ? { ...s, state: "accepted", place: undefined, waitMin: undefined } : s)) };
+  door.store.recentReceipts = async () => [{ seq: 5, path: "proofs/erdos-2.lean", submission: "a".repeat(24), state: "rejected", reason: REASONS.late }];
+  const after = await good("lts_my_submissions", { handle: "alice", since: d.seen_token, state: "waiting" });
+  assert.deepEqual([after.showing, after.unchanged, after.submissions.length], ["changed", 3, 2]);
+  assert.deepEqual(after.submissions.map((r) => r.group).sort(), ["accepted", "refused"]);
+  assert.notEqual(after.seen_token, d.seen_token);
+  assert.equal((await good("lts_my_submissions", { handle: "alice", since: after.seen_token })).submissions.length, 0);
+  // a list that cannot be read: nothing is called changed, and the token that was brought comes back
+  desk.submissions = { list: null, items: [] };
+  const blind = await good("lts_my_submissions", { handle: "alice", since: after.seen_token });
+  assert.deepEqual([blind.seen_token, blind.could_not_read], [after.seen_token, ["open pull requests"]]);
+  assert.deepEqual([blind.showing, blind.incomplete, blind.submissions.length, "unchanged" in blind], ["changed", true, 0, false], "the rows that were read are not called changed either");
+  assert.match(blind.hint, /^A list could not be read, so no change is reported\./);
+  assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a partial reading");
+  // the ledger of merged pull requests cannot be read and the rows come from the profile alone: the same, though the open list was read
+  desk.submissions = { ...kept, items: kept.items.slice(0, 1), ledgerAvailable: false };
+  const half = await good("lts_my_submissions", { handle: "alice", since: after.seen_token });
+  assert.deepEqual([half.seen_token, half.could_not_read, half.incomplete, half.submissions.length, "unchanged" in half], [after.seen_token, ["merged pull requests"], true, 0, false]);
+  assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a list without the ledger");
+  desk.submissions = kept; door.store.recentReceipts = receipts;
+  // a long token passes the argument check whole: 22, 23 and 240 marks (197, 206 and 2,159 characters), and 241 do not
+  const marks = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(8, "0")).join(".");
+  for (const n of [22, 23, 240]) {
+    const long = await good("lts_my_submissions", { handle: "alice", since: marks(n) });
+    assert.deepEqual([long.showing, long.submissions.length], ["changed", 5], `${n} marks`);
+  }
+  assert.equal(marks(240).length, 2159);
+  assert.equal((await bad("lts_my_submissions", { handle: "alice", since: marks(241) }, "invalid_arguments")).error, "invalid_arguments");
+  for (const since of ["", "x", "0123456", "01234567.", "0123456g", `${"01234567.".repeat(240)}01234567`]) assert.equal((await bad("lts_my_submissions", { handle: "alice", since }, "invalid_arguments")).error, "invalid_arguments", since);
   // one list down: what is there is shown, and the other is named
   desk.submissions = { list: null, items: [] };
   assert.deepEqual((await good("lts_my_submissions", { handle: "alice" })).could_not_read, ["open pull requests"]);
@@ -235,7 +276,7 @@ test("several problems: solved, on hold, being worked on, free; a failed read is
 
 test("free is never said of what the desk refuses: reported elsewhere, no such step, settled above, disproved beside, listed twice", async () => {
   const state = async (id) => (await good("lts_check_problems", { ids: [id] })).problems[0];
-  const open = async (id) => assert.doesNotMatch((await state(id)).state, /not handed out/, id);   // (no store here: the queue is not read, so not "free" either)
+  const open = async (id) => assert.doesNotMatch((await state(id)).state, /not handed out/, id);
   await open("erdos-1");
   more.reports = { "erdos-1": { url: "https://example.org/x", at: "2026-12-29T00:00:00Z" } };
   const r = await state("erdos-1");
@@ -451,6 +492,16 @@ test("prompts that only read never take or send; the others keep the loop's own 
     assert.doesNotMatch(text, /lts_(claim|beat|release|prepare|submit)_/);
   }
   assert.match(await get("work_until_reset", { stop_at: "18:30" }), /at 18:30, my local time[\s\S]*cannot see or measure my quota/);
+  // (18h and 18h30 are a time of day in every guide, as in use_remaining_quota: never "18 hours from now")
+  for (const [given, clock] of [["18h", "18:00"], ["18h30", "18:30"], ["23h05", "23:05"]]) { const text = await get("work_until_reset", { stop_at: given }); assert.match(text, new RegExp(`at ${clock}, my local time`)); assert.doesNotMatch(text, new RegExp(given)); }
+  assert.match((await rpc("prompts/get", { name: "work_until_reset", arguments: { stop_at: "17:00 UTC" } })).error.message, /No time zone/);
+  // a day that does not exist is refused, by every prompt that takes a stop time; a real one passes, 29 February of a leap year too
+  for (const day of ["2027-02-29", "2026-04-31", "2026-02-30", "2027-06-31"]) for (const [name, more] of [["work_until_reset", {}], ["use_remaining_quota", {}]]) {
+    const r = await rpc("prompts/get", { name, arguments: { stop_at: `${day}T18:30`, ...more } });
+    assert.match(r.error.message, /a day that does not exist/, `${name} ${day}`);
+    assert.ok(r.error.message.length < 200);
+  }
+  for (const day of ["2028-02-29", "2026-12-31", "2027-01-01", "2027-04-30"]) assert.match(await get("work_until_reset", { stop_at: `${day}T18:30` }), new RegExp(`${day}T18:30`));
   for (const [name, args] of [["first_easy_proof", {}], ["prove_a_step", { id: "erdos-2" }], ["continue_a_problem", { id: "erdos-2" }]]) assert.match(await get(name, args), /Never weaken the statement[\s\S]*Never ask me for a password/);
   switches("1", "0");
   for (const [name, args] of [["work_until_reset", { stop_at: "2h" }], ["first_easy_proof", {}], ["prove_a_step", {}], ["continue_a_problem", { id: "erdos-2" }]]) assert.match(await get(name, args), /read-only now[\s\S]*start nothing, and stop/);
@@ -588,7 +639,7 @@ test("withdrawn: a problem that its list has withdrawn is not takeable, in find,
 
 test("your own file that waits: the problem is not called free, not proposed, and named", async () => {
   const { id } = (await good("lts_pick_for_budget", { limit: 20, handle: "carol" })).problems[0];
-  door.store.deskWindowHolds = async (paths) => new Map(paths.filter((p) => p === `proofs/${id}.lean`).map((p) => [p, [{ seq: 41, handle: "bob", receivedAt: "2026-12-30T01:00:00Z" }, { seq: 42, handle: "Alice", receivedAt: "2026-12-30T02:00:00Z" }]]));
+  door.store.deskWindowHolds = async (paths) => new Map(paths.filter((p) => p === `proofs/${id}.lean`).map((p) => [p, [{ seq: 41, handle: "bob", receivedAt: new Date(Date.now() - 3_600_000).toISOString() }, { seq: 42, handle: "Alice", receivedAt: new Date().toISOString() }]]));
   const [w, m] = (await good("lts_check_problems", { ids: [id, "mo-1"], handle: "alice" })).problems;
   assert.equal(w.state, "your own file for it waits for its check");
   assert.match(w.receipt, /\/r\/42$/);
@@ -596,7 +647,7 @@ test("your own file that waits: the problem is not called free, not proposed, an
   assert.doesNotMatch((await good("lts_check_problems", { ids: [id] })).problems[0].state, /your own/);   // (no handle: whose it is cannot be said)
   assert.doesNotMatch((await good("lts_check_problems", { ids: [id], handle: "carol" })).problems[0].state, /your own/);
   const all = await good("lts_pick_for_budget", { limit: 20, handle: "carol" }), mine = await good("lts_pick_for_budget", { limit: 20, handle: "alice" });
-  assert.ok(all.problems.some((p) => p.id === id));
+  assert.ok(!all.problems.some((p) => p.id === id));
   assert.ok(!mine.problems.some((p) => p.id === id));
   assert.deepEqual(mine.left_out_as_yours_waits, [id]);
   // the read fails: it is named, never "you have none"
@@ -613,4 +664,44 @@ test("a check that ran out of time can be fixed, one that stopped on the site's 
   const { plan } = await good("lts_what_now", { handle: "alice" });
   assert.deepEqual(plan.find((x) => /^Look at your refused/.test(x.do)).files.map((f) => f.problem), ["proofs/erdos-1.lean"]);
   assert.deepEqual(plan.find((x) => /^Send these again/.test(x.do)).files.map((f) => f.problem), ["proofs/erdos-2.lean"]);
+});
+
+test("lts_what_now proposes a last step only when the desk is known to hand it out now", async () => {
+  more.oneStep = [{ reduction: "erdos-2.R1", steps: 2, problem: "erdos-2", step: "erdos-2.R1.H2", by: "bob", since: null, proved: [{ k: 1, id: "erdos-2.R1.H1", handle: "bob" }] }];
+  const proposed = async () => JSON.stringify((await good("lts_what_now")).plan).includes("erdos-2.R1.H2");
+  // The main index cannot answer for this step. Other problems are still known.
+  door.store.mainSnapshot = async (paths) => paths.includes("proofs/erdos-2.R1.H2.lean") ? null : { files: new Map() };
+  assert.equal((await good("lts_almost_done")).problems[0].takeable, null);
+  assert.equal(await proposed(), false, "a last step that is not known to be takeable is not proposed");
+  // Stopped (its problem's statement is under review), then proved on main already: not proposed either.
+  desk.flagged.push("erdos-2");
+  assert.equal(await proposed(), false, "a stopped last step is not proposed");
+  desk.flagged.length = 0;
+  desk.onMain = ["erdos-2.R1.H2"];
+  assert.equal(await proposed(), false, "a last step whose proof is on main is not proposed");
+  // The rule itself: takeable must be true, and the statement read (an unread ancestor hidden behind another stop is not takeable either).
+  const { readFileSync } = await import("node:fs");
+  assert.match(readFileSync(new URL("../lib/mcp-more.ts", import.meta.url), "utf8"), /lastRead = last\?\.filter\(\(p\) => p\.takeable === true && !byNameOnly\(String\(p\.last_step\)\)\)/);
+});
+
+// (last: it changes which statements count as unread for the whole file)
+test("lts_pick_for_budget and lts_what_now propose no statement that nobody has read against its source", async () => {
+  const { setUnread } = await import("../lib/handoutstop.ts");
+  const before = (await good("lts_pick_for_budget", { limit: 20 })).problems.map((p) => p.id);
+  assert.ok(before.length > 1, "the stub catalogue offers several free problems");
+  assert.equal((await good("lts_pick_for_budget", { limit: 20 })).left_out_statement_not_read, undefined);
+  const was = process.env.DESK_PAUSE_UNREAD;
+  try {
+    process.env.DESK_PAUSE_UNREAD = "1";
+    setUnread("1", () => before[0]);
+    const d = await good("lts_pick_for_budget", { limit: 20 });
+    assert.ok(!d.problems.some((p) => p.id === before[0]), "the unread one is not proposed");
+    assert.deepEqual(d.problems.map((p) => p.id).filter((id) => before.includes(id)), before.slice(1), "the others are, in the same order");
+    assert.equal(d.left_out_statement_not_read, 1);
+    assert.match(d.left_out_statement_not_read_means, /taken by name/);
+    assert.ok(!JSON.stringify((await good("lts_what_now")).plan).includes(`"${before[0]}"`), "the plan does not propose it either");
+  } finally {
+    if (was === undefined) delete process.env.DESK_PAUSE_UNREAD; else process.env.DESK_PAUSE_UNREAD = was;
+    setUnread(undefined, () => "");
+  }
 });
