@@ -113,3 +113,44 @@ test("/api/problems/<id>: an answer marked no-store is not kept, the next one is
   await one.get("/api/problems/x");
   assert.deepEqual([stored.size, one.renders.length], [1, 2]);
 });
+
+test("the home page's copy from before Monday 00:00 UTC is never served, fresh or stale; other pages and other days are as before", async () => {
+  // (2027-01-04 is a Monday)
+  let now = Date.parse("2027-01-03T23:59:30Z");
+  const stored = new Map(), one = worker(stored, { at: () => now });
+  await one.get("/");
+  await one.get("/board");
+  assert.equal((await one.get("/")).cache, "HIT", "Sunday: the copy is served");
+  now = Date.parse("2027-01-04T00:00:10Z");   // (the copy is 40 s old: still fresh by its time)
+  const monday = await one.get("/");
+  assert.notEqual(monday.cache, "HIT");
+  assert.notEqual(monday.cache, "STALE");
+  assert.equal(one.renders.filter((p) => p === "/").length, 2, "made again on Monday");
+  now = Date.parse("2027-01-04T00:00:40Z");
+  await one.get("/");
+  assert.equal(one.renders.filter((p) => p === "/").length, 3, "a copy stored in the week's first minute is not trusted either");
+  now = Date.parse("2027-01-04T00:01:30Z");
+  await one.get("/");
+  assert.equal(one.renders.filter((p) => p === "/").length, 4);
+  now += 10_000;
+  assert.equal((await one.get("/")).cache, "HIT", "a copy of this week is served as any other");
+  assert.equal(one.renders.filter((p) => p === "/").length, 4);
+  // A day without a visit across Monday: the old copy is not served stale.
+  const quiet = new Map(), two = worker(quiet, { at: () => now });
+  now = Date.parse("2027-01-10T20:00:00Z");
+  await two.get("/");
+  await two.get("/board");
+  now = Date.parse("2027-01-11T06:00:00Z");
+  const late = await two.get("/", PERSON, false);
+  assert.notEqual(late.cache, "STALE");
+  assert.equal(two.renders.filter((p) => p === "/").length, 2);
+  assert.equal((await two.get("/board", PERSON, false)).cache, "STALE", "another page is still served stale across Monday");
+  await two.settle();
+  // Midweek: the home page is served stale as before.
+  const mid = new Map(), three = worker(mid, { at: () => now });
+  now = Date.parse("2027-01-06T10:00:00Z");
+  await three.get("/");
+  now += 3_600_000;
+  assert.equal((await three.get("/", PERSON, false)).cache, "STALE");
+  await three.settle();
+});

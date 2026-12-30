@@ -558,9 +558,21 @@ function expired(r: Response): boolean {
   const t = Number(r.headers.get(FRESH_UNTIL) ?? 0);
   return t > 0 && Date.now() > t;
 }
+// The home page has a "This week" ranking (components/HomePeople.tsx, lib/weekrank.ts homeWeek). A copy of it that was made before this week's
+// Monday, 00:00 UTC, shows last week under that name, so it is never served, fresh or stale: the page is made again while the visitor waits.
+// A copy stored in the week's first minute counts too: vinext may have answered it from its own copy, up to HOME_TTL_MS old. FRESH_UNTIL is
+// when the copy was stored plus the page's TTL (ROUTE_TTL: 60 s). Every other page is as before.
+const HOME_TTL_MS = 60_000, DAY_MS = 86_400_000;
+const weekBegan = (now: number) => { const day = Math.floor(now / DAY_MS); return (day - ((day + 3) % 7)) * DAY_MS; }; // (1 Jan 1970 was a Thursday)
+function beforeThisWeek(r: Response, path: string): boolean {
+  if (path !== "/") return false;
+  const until = Number(r.headers.get(FRESH_UNTIL) ?? 0);
+  return until > 0 && until - HOME_TTL_MS < weekBegan(Date.now()) + HOME_TTL_MS;
+}
 async function cachedPage(cache: Cache, key: Request, path: string): Promise<Response | undefined> {
   let hit: Response | undefined;
   try { hit = await cache.match(key); } catch { return undefined; }
+  if (hit && beforeThisWeek(hit, path)) { await hit.body?.cancel(); return undefined; }
   if (!hit || !noStale(path) || !expired(hit)) return hit;
   await hit.body?.cancel();
   return undefined;
