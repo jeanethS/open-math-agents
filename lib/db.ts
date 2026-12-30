@@ -1650,9 +1650,15 @@ export async function renewLedgerMerges(): Promise<string[]> {
   if (!deskOnline || recent(CRON.tables) || recent(CRON.slices)) return [];
   const { due, listAt, statsAt } = await mergesDue();
   if (liveCopyOn()) await keepFloor(statsAt).catch((e) => console.error("desk floor", e));
-  if (!due) return [];
+  // (LIVE_COPY with PROFILE_COPIES) The boards alone, every third minute, when the list is renewed and they are not: no run got as far as
+  // them (30 Dec 2026: none for six hours, the time their copies are kept, and the home page, /contributors and the profiles had no board).
+  // Without the list and the statistics, the run holds the ledger and little else.
+  const boardsOnly = liveCopyOn() && profileCopiesOn() && Math.floor(Date.now() / 60_000) % 3 === 0 && Date.now() - listAt < BOARD_LIST_MS
+    && Date.now() - await globalCopyAt(LB_KEY) >= BOARD_LATE_MS;
+  if (!due && !boardsOnly) return [];
   CRON.merges = Date.now();
   try {
+    if (boardsOnly) return await renewMerges(true);
     // (every other minute only, so that a run cut off in it never costs the merges all of theirs)
     if (liveCopyOn() && listAt > statsAt && Date.now() - statsAt >= STATS_LATE_MS && Math.floor(Date.now() / 60_000) % 2 === 0
       && await statsFromList(statsAt).catch((e) => { console.error("stats from list", e); return false; })) return [STATS_KEY];
@@ -1661,7 +1667,7 @@ export async function renewLedgerMerges(): Promise<string[]> {
     CRON.merges = 0;
   }
 }
-const STATS_LATE_MS = 240_000;
+const STATS_LATE_MS = 240_000, BOARD_LATE_MS = 600_000, BOARD_LIST_MS = 300_000;
 /** (LIVE_COPY) The statistics without the ledger, for when no run that holds it gets as far as them (30 Dec 2026: none for over an hour and a
  * half, while the solved list was renewed): the database's, with what they lack of the network's copy of the merged solved list, whose rows
  * are read a few at a time (lib/tablesmake.ts). As lib/ledgercore.ts mergeStats, except that who has joined by the ledger alone is taken
@@ -1721,11 +1727,12 @@ export async function mergesDue(): Promise<{ due: boolean; listAt: number; stats
   const at = await Promise.all([SOLVED_KEY, STATS_KEY, ACTIVE_KEY].map(globalCopyAt));
   return { due: Date.now() - Math.min(...at) >= RENEW_AFTER_MS, listAt: at[0], statsAt: at[1] };
 }
-async function renewMerges(): Promise<string[]> {
+/** boardsOnly: the board of all time and those of the windows, nothing else (renewLedgerMerges). */
+async function renewMerges(boardsOnly = false): Promise<string[]> {
   // The database's reads first, with their background refreshes: their 1 to 3 s limits also count the seconds the ledger
   // keeps this isolate busy, and a few reads cut off that way would pause the desk (TRIP_FAILS).
   const profiles = profileCopiesOn();
-  for (const read of [activeIdsDb, solvedDb, getStepRows, statsDb]) await read();
+  for (const read of boardsOnly ? [solvedDb, getStepRows] : [activeIdsDb, solvedDb, getStepRows, statsDb]) await read();
   // (PROFILE_COPIES) its work is kept apart: whatever fails in it is logged, and the three merges go on as without it
   const apart = async (what: string, run: () => unknown) => {
     try { await run(); } catch (e) { console.error("profile copies", what, e); }
@@ -1761,7 +1768,7 @@ async function renewMerges(): Promise<string[]> {
     });
     if (ok) done.push(key);
   };
-  await renew(ACTIVE_KEY, 0, activeIdsDb, (s) => s.size, (s, b) => new Set([...s, ...b.world.ids]), (s) => [...s]);
+  if (!boardsOnly) await renew(ACTIVE_KEY, 0, activeIdsDb, (s) => s.size, (s, b) => new Set([...s, ...b.world.ids]), (s) => [...s]);
   // (LIVE_COPY) counted while the merged list is in hand, stored next, before the steps that take more memory. Whatever fails in it
   // is logged, and the last copy stays.
   let live = null as LiveCopy | null; // (set in the merge below)
@@ -1781,7 +1788,7 @@ async function renewMerges(): Promise<string[]> {
   // list, always first, was a minute old, and the statistics, always second, over an hour.
   const [listAt, statsAt] = await Promise.all([SOLVED_KEY, STATS_KEY].map(globalCopyAt));
   // (every other minute only: if the statistics are what cuts the run off, the list is still renewed in the other one)
-  for (const step of statsAt < listAt && Math.floor(Date.now() / 60_000) % 2 === 0 ? [stats, list] : [list, stats]) await step();
+  if (!boardsOnly) for (const step of statsAt < listAt && Math.floor(Date.now() / 60_000) % 2 === 0 ? [stats, list] : [list, stats]) await step();
   if (profiles) {
     // the same merge as getLeaderboardRead's
     await apart("board", () => renew<Leader2[], Leader2[]>(LB_KEY, liveCopyOn() ? KEPT_FOR : LB_STALE_ALL, async () => (await leaderboard2Db()) ?? [], (l) => l.length,
@@ -1804,7 +1811,7 @@ async function renewMerges(): Promise<string[]> {
   }
   // (SPLIT_CLOSE) The list is made again for the owner's page and the next merges, after everything the pages need. A failure leaves the last one.
   const mode = splitCloseMode();
-  if (mode !== "off" && used) {
+  if (mode !== "off" && used && !boardsOnly) {
     try {
       await (await import("@/lib/splitjob")).renewSplits(used, mode, { steps: getStepRows, reports: elsewhereRead });
     } catch (e) { console.error("split list", e); }

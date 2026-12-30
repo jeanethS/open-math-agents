@@ -304,6 +304,33 @@ test("no copy of the board at all (never made, or run out): the home page, /cont
   g.__env.PROFILE_COPIES = "1";
 });
 
+test("a job that renews the list but never gets as far as the boards: every third minute it makes the boards alone", async () => {
+  const run = async () => { const db = await load("lib/db.ts"), keys = await db.renewLedgerMerges(); await settle(); return keys; };
+  const shown = async () => (await (await load("lib/db.ts")).getLeaderboardKept()).map((r) => `${r.handle} ${r.points}`).sort();
+  const lose = () => { for (const k of [...kv.keys()]) if (/lb2/.test(k)) kv.delete(k); colo = new Map(); };
+  const listKey = () => [...kv.keys()].find((k) => /^json1:ledger-merged-solved/.test(k)), listAt = () => kv.get(listKey())?.slice(0, 40);
+  now = Math.ceil(now / (3 * MIN)) * 3 * MIN;
+  assert.ok((await run()).length >= 4);
+  const full = await shown(), list = listAt();
+  assert.ok(full.length > 1 && list);
+  // the boards ran out; the list is fresh, so no full run is due: the boards alone, and the list is not made again
+  lose();
+  const keys = await run();
+  assert.deepEqual([keys.sort(), listAt(), await shown()], [["ledger-merged-lb2:", "ledger-merged-lb2:10", "ledger-merged-lb2:1440", "ledger-merged-lb2:60"], list, full]);
+  // another minute: nothing for the boards, and nothing else is due
+  lose();
+  now += MIN;
+  assert.deepEqual([await run(), await shown()], [[], []]);
+  // a list that is itself late (the job is down, or has just come back): the whole run, as before
+  lose();
+  now += 5 * MIN;
+  assert.equal(Math.floor(now / MIN) % 3, 0);
+  const whole = await run();
+  assert.ok(whole.some((k) => k.startsWith("ledger-merged-solved")) && whole.includes("ledger-merged-lb2:"));
+  // boards under ten minutes old are left alone
+  assert.deepEqual(await run(), []);
+});
+
 test("switched off: as before, the ledger is built", async () => {
   g.__env.LIVE_COPY = "0";
   await minute();
