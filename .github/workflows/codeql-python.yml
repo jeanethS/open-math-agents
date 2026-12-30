@@ -21,6 +21,7 @@ name: CodeQL (python)
 
 permissions:
   contents: read
+  actions: read   # (READ_LIST: the list of main's files, in the artifact check-source)
   security-events: write
 
 jobs:
@@ -34,6 +35,7 @@ jobs:
       - name: Read the files (as many times as GitHub refuses, for 15 minutes)
         env:
           GH_TOKEN: ${{ github.token }}
+          READ_LIST: 1   # (the folders without a Git read: read_tree.sh sparse)
           PATTERNS: |
             /*
             !/proofs/**/*.lean
