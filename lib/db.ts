@@ -1416,14 +1416,19 @@ export const getStatsKept = () => (!liveCopyOn() ? getStats() : withLiveCounts(k
 export const getLeaderboardKept = (): Promise<Leader2[]> => valueOf(getLeaderboardKeptRead());
 /** The same with ok, as getLeaderboardRead's. solvedAsOf gives the date of the rows when they are over 5 minutes old. */
 export async function getLeaderboardKeptRead(): Promise<{ value: Leader2[]; ok: boolean }> {
-  const copy = liveCopyOn() && profileCopiesOn() ? await cronCopy<Leader2[]>(LB_KEY, Array.isArray, Infinity) : null;
-  return copy ? { value: copy, ok: true } : getLeaderboardRead();
+  const copies = liveCopyOn() && profileCopiesOn(), copy = copies ? await cronCopy<Leader2[]>(LB_KEY, Array.isArray, Infinity) : null;
+  // No copy of any age (30 Dec 2026: none had been made for six hours, the time they are kept, and the home page, /contributors and every
+  // profile then built the ledger for each visitor: error 1102, 503 for all of them): no board, said so (ok false), never the ledger.
+  return copy ? { value: copy, ok: true } : copies ? { value: [], ok: false } : getLeaderboardRead();
 }
 /** The windows of /contributors?window=24h, 1h and 10m, in minutes. */
 export const BOARD_WINDOWS = [1440, 60, 10] as const;
 /** The board of such a window for its page: with LIVE_COPY the last one the minute job made, whatever its age (solvedAsOf gives its date), never
- * the ledger built for a visitor, nor behind the page he is reading. Without any copy, as before. */
-export const getWindowBoard = async (minutes: number): Promise<Leader2[]> => (liveCopyOn() && profileCopiesOn() ? await cronCopy<Leader2[]>(`${LB_KEY}${minutes}`, Array.isArray, Infinity) : null) ?? getLeaderboard2(minutes);
+ * the ledger built for a visitor, nor behind the page he is reading. Without any copy: an empty board (getLeaderboardKeptRead says whether one is missing). */
+export const getWindowBoard = async (minutes: number): Promise<Leader2[]> => {
+  const copies = liveCopyOn() && profileCopiesOn();
+  return (copies ? await cronCopy<Leader2[]>(`${LB_KEY}${minutes}`, Array.isArray, Infinity) : null) ?? (copies ? [] : getLeaderboard2(minutes));
+};
 /** What /live, its tabs, /labs and /calendar show of the solved list: the small copy the minute job makes (lib/livecopy.ts). Its key
  * carries the number of the switch from "2" up: a copy from before a "0" holds lower counts than those shown meanwhile. */
 const liveKey = () => (liveNumber() === "1" ? "live-copy:v1" : `live-copy:v1:${liveNumber()}`), LIVE_TTL = 300, LIVE_KEEP = 7 * 86_400 - LIVE_TTL;
