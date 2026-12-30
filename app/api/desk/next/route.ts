@@ -45,6 +45,7 @@ import { exclusiveDraw, leasedBody, liveOthers, logEx, staleBody } from "@/lib/d
 import type { DeskHold } from "@/lib/submitcore";
 import { knownHold, queueBudget, QUEUE_BUDGET_MS, readDeskHolds, STRICT_BUDGET_MS, type Budget } from "@/lib/deskholds";
 import { freshMainSnapshot } from "@/lib/mainindex";
+import { besides, freshCheck } from "@/lib/deskclosed";
 import { DeskUnknown, drawer, knownOnMain, ON_MAIN_MAX_AGE_MS, pickOffMain, rememberOnMain, type OnMain } from "@/lib/deskonmain";
 import { lowestRank, NOREPEAT_MS, noRepeatRank, type Rank } from "@/lib/norepeat";
 import { asksNothingSpecific, asksOnlySteps, easyCuts, easyTiers, newcomerNote, newcomerStepNote, newcomerSteps, type NewcomerWhy } from "@/lib/newcomer";
@@ -395,6 +396,7 @@ async function handle(req: Request, trace: Trace) {
   }
   const solved = solvedIds(stats.solved);
   const refuted = snapshotRefutations(stats.solved);
+  const late = !!(stats as { late?: boolean }).late;   // (over 5 minutes old, lib/db.ts deskSolved: see take)
   const blocked = (step: Pick<Step, "id" | "blocked">) => step.blocked || stepOnRefutedBranch(step.id, refuted);
   // Database down (breaker open): the recent offline handouts count as crowding too, so agents still spread out
   // (lib/deskoffline.ts). Up: the live map alone, as always.
@@ -598,6 +600,23 @@ async function handle(req: Request, trace: Trace) {
   const take = async (id: string, points: number): Promise<Awaited<ReturnType<typeof claimTeam>> & { degraded?: true; deadEnds?: TeamNote[] }> => {
     // no claim once the request's time is up: the client may be gone, and its lease would count towards its cap
     if (Date.now() >= trace.until) throw new DeskUnknown("time");
+    // The solved list is over 5 minutes old: what was drawn, at each draw, is asked of the database right before its claim, with every problem
+    // above it and every hypothesis beside them. No answer to any of it, no lease.
+    if (late) {
+      const proved = (x: string) => solved.has(x) && !stepOnRefutedBranch(x, refuted);
+      // (first a disproof that only the ledger knows: its file is on main)
+      const beside = besides(id).filter((x) => !proved(x));
+      const onMain = beside.length ? await proofsOnMain(beside) : new Set<string>();
+      if (!onMain) throw new DeskUnknown("main");
+      if (onMain.size) return { error: "beside_settled", boardOn: false };
+      const now = await freshCheck(id, ancestorsOf(id), proved, trace.until);
+      if (!now) throw new DeskUnknown("solved");
+      if (now !== "open") {
+        const [error, by] = "closed" in now ? ["already_solved", now.closed] : ["beside_settled", now.beside];
+        return Object.assign({ error, boardOn: false }, by === id ? {} : { ancestor: by, hint: `${by} was settled a moment ago. Pick another problem.` });
+      }
+      if (Date.now() >= trace.until) throw new DeskUnknown("time");
+    }
     trace.claims++;
     try {
       const r = await claimTeam(id, handleName, agent, hashIp(clientIp(req)), points);
@@ -612,6 +631,7 @@ async function handle(req: Request, trace: Trace) {
     } catch (e) {
       // without the solved list a degraded handout could be a solved problem; a biology problem's status is the
       // catalogue's (checked above), so biology degrades without it
+      if (late && dbDown(e)) throw new DeskUnknown("solved");
       if (!dbDown(e) || (solved.size === 0 && !bioReq)) throw e;
       await countHandout(id);
       return { lease: offlineLease(), degraded: true, boardOn: false };
@@ -974,6 +994,7 @@ async function handle(req: Request, trace: Trace) {
     // The shared list is read as it is, never expanded: small records of the steps that can be handed out (lib/steps.ts).
     // A step asked for by name needs its own problem's rows only (lib/db.ts getStepRows near).
     const all = await getStepRows(60, wanted || undefined);
+    if (late && !wanted && !all.length) throw new DeskUnknown("solved");   // (not read: never "no open step")
     const named = wanted ? stepPicks(all, (step) => step.id === wanted) : [];
     if (named.some(blocked)) return refutedResponse();
     // (DESK_LINEAGE "on": a step that exists, under a solved ancestor: 409 with the ancestor, force=1 too; review r1 P2:
@@ -1053,6 +1074,7 @@ async function handle(req: Request, trace: Trace) {
     // refuted or solved since the cached list was read: no lease was given, so the default kind instead
     if (stepFallback && r.error && r.error !== "rate_limited" && r.error !== "too_many_leases") { toKnown(); break stepDraw; }
     if (r.error === "refuted_reduction") return refutedResponse();
+    if (r.error === "beside_settled") throw new DeskUnknown("solved");
     if (r.error === "held_elsewhere") return heldElsewhere(r, handleName, s.id);
     if (r.error) return json(r, r.error === "rate_limited" ? 429 : 409);
     const parent = getProblem(s.parent);
@@ -1256,12 +1278,14 @@ async function strictHandle(req: Request) {
     // unchecked handout (Retry-After 30, as the Hetzner coordinator's 503s: #325662 tools/hetzner/service.mjs)
     // why: a read that ran out of its own time (slow, budget) or of the request's (request) is told from one that failed,
     // and selectMs, the time spent choosing among the candidates, from mainMs, the time waiting for the index of main
-    console.error({ event: "desk_unknown", what: e.what, why: e.what === "time" ? "request" : (e.what === "main" ? trace.main : trace.qb?.why) ?? "unknown",
+    console.error({ event: "desk_unknown", what: e.what, why: e.what === "time" ? "request" : (e.what === "main" ? trace.main : e.what === "solved" ? "fresh" : trace.qb?.why) ?? "unknown",
       ms: Date.now() - trace.start, selectMs: trace.selectMs, mainMs: trace.mainMs, mainReads: trace.mainReads, queueReads: trace.qb?.reads ?? 0, claims: trace.claims });
     return new Response(JSON.stringify({
-      error: e.what === "main" ? "main_index_unavailable" : e.what === "holds" ? "queue_holds_unavailable" : "desk_out_of_time",
+      error: e.what === "main" ? "main_index_unavailable" : e.what === "holds" ? "queue_holds_unavailable" : e.what === "solved" ? "desk_unavailable" : "desk_out_of_time",
       hint: e.what === "time"
         ? "The desk took too long to choose a problem, so it hands out nothing rather than a lease that may reach you too late. Try again in 30 seconds."
+        : e.what === "solved"
+        ? "The desk could not check whether the problem it chose is still open, so it hands out nothing. Try again in 30 seconds."
         : e.what === "main"
         ? "The desk could not check which problems are already solved on main, so it hands out nothing rather than risk a solved one. Try again in 30 seconds."
         : "The desk could not check which problems already have a proof waiting in the site's queue, so it hands out nothing rather than risk a duplicate. Try again in 30 seconds.",

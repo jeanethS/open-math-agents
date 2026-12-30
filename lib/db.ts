@@ -1120,30 +1120,29 @@ export function getStats(reader: "desk"): Promise<DeskSolved | null>;
 export function getStats(reader?: "desk"): Promise<Stats | DeskSolved | null> {
   return reader === "desk" && liveCopyOn() ? deskSolved() : withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
 }
-type DeskSolved = Pick<Stats, "solved">;
-/** Up to this age the last copy is enough for the desk even when the database does not answer: whatever it hands out is looked up on main and in
- * the site's queue first, and the claim itself refuses what the database has as solved, proof or disproof (app/api/desk/next). */
-const DESK_LIST_MS = 1_200_000;
-let DESK_BOTH: { old: Stats["solved"]; db: Stats["solved"]; solved: Stats["solved"] } | null = null;
+type DeskSolved = Pick<Stats, "solved"> & { late?: boolean };
+/** A copy of the statistics' last copy, kept two days: what is solved stays solved, so the desk skips it however long no newer one is made. */
+const FLOOR_KEY = "desk-solved-floor", FLOOR_MS = 48 * 3_600_000;
 /**
  * (LIVE_COPY) The desk's solved list, never from the ledger (30 Dec 2026: nearly every /api/desk/next answered 503, error 1102: the copy was over
- * 5 minutes old and the request built the ledger). The last copy; over 5 minutes old, with the database's own list added: it has every credit
- * since, and what the claim does not look at, a problem closed or a sibling step disproved above or beside a step. Null, nothing is handed
- * out: no copy, or one over 20 minutes old and no recent answer of the database.
+ * 5 minutes old and the request built the ledger): the last copy, whatever its age up to two days. late (over 5 minutes old): what the desk
+ * draws is asked of the database once more just before its lease (lib/deskclosed.ts). Null without any: nothing is handed out.
  */
 async function deskSolved(): Promise<DeskSolved | null> {
-  const copy = await keptCopy<Stats>(STATS_KEY, KEPT_FOR * 1000, "value").catch(() => null);
-  const old = copy?.value.solved;
-  if (!copy || !old?.length) return null;
-  const age = Date.now() - copy.at;
-  if (age < MERGE_TTL) return { solved: old };
-  const db = (await statsDb()).solved;
-  if (!db.length || Date.now() - (readAt("stats", {}) ?? 0) >= DESK_LIST_MS) return age < DESK_LIST_MS ? { solved: old } : null;
-  if (DESK_BOTH?.old !== old || DESK_BOTH.db !== db) {
-    const have = new Set(db.map((s) => s.problem_id));
-    DESK_BOTH = { old, db, solved: [...db, ...old.filter((s) => !have.has(s.problem_id))] };
+  for (const key of [STATS_KEY, FLOOR_KEY]) {
+    const copy = await keptCopy<Stats>(key, FLOOR_MS, "value").catch(() => null);
+    if (copy && Array.isArray(copy.value?.solved) && copy.value.solved.length) return { solved: copy.value.solved, late: Date.now() - copy.at >= MERGE_TTL };
   }
-  return { solved: DESK_BOTH.solved };
+  return null;
+}
+/** (the minute job, before anything that may not fit in memory) That copy, as it is and with its date: hourly, or once the statistics are late. */
+async function keepFloor(statsAt: number): Promise<void> {
+  const floorAt = await globalCopyAt(FLOOR_KEY), now = Date.now();
+  if (!statsAt || floorAt >= statsAt || (now - statsAt < 600_000 && now - floorAt < 3_600_000)) return;
+  const store = (cfEnv as unknown as { DESK_KV?: { get(k: string, o: { type: "arrayBuffer"; cacheTtl: number }): Promise<unknown>; put(k: string, v: ArrayBuffer, o: { expirationTtl: number }): Promise<void> } }).DESK_KV;
+  const bytes = await store?.get(kvJsonKey(STATS_KEY), { type: "arrayBuffer", cacheTtl: 30 });
+  // (125: "}", the end of a copy that was not cut)
+  if (bytes instanceof ArrayBuffer && new Uint8Array(bytes).at(-1) === 125) await store!.put(kvJsonKey(FLOOR_KEY), bytes, { expirationTtl: FLOOR_MS / 1000 });
 }
 /** getStats for display where a figure a few minutes old is harmless (/contributors shows only its "ever joined"
  * count): past 5 minutes the last copy is shown at once (up to STATS_PAGE_STALE) and the merge is redone in the
@@ -1598,6 +1597,7 @@ export const laterProofsDb = async (): Promise<Solved[] | null> => {
 export async function renewLedgerMerges(): Promise<string[]> {
   if (!deskOnline || recent(CRON.tables) || recent(CRON.slices)) return [];
   const { due, listAt, statsAt } = await mergesDue();
+  if (liveCopyOn()) await keepFloor(statsAt).catch((e) => console.error("desk floor", e));
   if (!due) return [];
   CRON.merges = Date.now();
   try {
