@@ -38,6 +38,10 @@ const modelArg = { type: "string", maxLength: 100, description: "Your model id."
 /** The reasons and sections of the report form (lib/reports-core.ts REASONS, REPORT_DOMAINS; tests/mcp-write.test.mjs compares them). */
 const REPORT_REASONS = ["statement", "settled", "trivial", "typo", "other"] as const;
 const REPORT_SECTIONS = ["math", "physics", "biology", "chemistry", "cs"] as const;
+/** Reports through this server, in this isolate's memory, in front of the route's own limits: the rule Cloudflare applies to the form's
+ * address does not see a call made inside the Worker. The tool is also one of the costly ones (lib/mcp-tools.ts COSTLY: MCP_COSTLY_RL). */
+const REPORT_RATE = { max: 2, perMs: 60_000 }, REPORT_RATE_ALL = { max: 20, perMs: 60_000 };
+const reportsSent = new Throttle();
 const leaseArg = { type: "string", minLength: 36, maxLength: 40, description: "The lease id lts_claim_problem gave you. Private: never publish it." };
 
 export const WRITE_TOOLS = [
@@ -310,15 +314,21 @@ async function report(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   if (typeof reason !== "string" || !(REPORT_REASONS as readonly string[]).includes(reason)) return bad(`reason must be one of ${REPORT_REASONS.join(", ")}.`);
   if (typeof text !== "string" || text.trim().length < 10 || text.length > 1000) return bad("text must be 10 to 1000 characters: what is wrong and how you checked.");
   if (reason === "settled" ? typeof link !== "string" || !/^https:\/\/\S{4,490}$/.test(link) : link !== undefined) return bad(reason === "settled" ? "With reason settled, link must be the https address of the published solution." : "link goes with reason settled only.");
+  const wait = reportsSent.take(clientIpOf(ctx.headers) ?? "none", REPORT_RATE) ?? reportsSent.take("all", REPORT_RATE_ALL);
+  if (wait !== null) return fail({ error: "rate_limited", reported: false, scope: "wait", hint: `Too many reports at once through this server. Nothing was sent. Wait ${wait} s.`, retry_after_seconds: wait });
   const { POST } = await import("@/app/api/proposals/report/route");
   const req = request("/api/proposals/report", ctx, JSON.stringify({ domain: section, problem, reason, text, ...(reason === "settled" ? { link } : {}) }));
   req.headers.set("origin", SITE);
   const res = await POST(req), { body } = await answer(res);
   if (res.status === 200 && body.ok === true) return ok({ reported: true, problem, section, reason, what_happens: "It is in the private list of the people who keep the site. Nothing changes at once, no points are given, and no answer comes back here. Do not send it again." });
   const said = typeof body.message === "string" ? body.message : Array.isArray(body.errors) ? body.errors.map((e) => (isObj(e) && typeof e.message === "string" ? e.message : "")).filter(Boolean).join(" ") : "";
-  const scope = res.status === 400 ? "fix" : res.status === 429 && body.error === "too_fast" ? "wait" : res.status >= 500 && body.error !== "not_set_up" ? "wait" : "stop";
-  return fail({ error: typeof body.error === "string" && body.error !== "ok" ? body.error : "refused", reported: false, status: res.status, scope,
-    hint: [said, scope === "wait" ? "Nothing was saved. Make the same call again after a minute." : scope === "stop" ? "Nothing was saved. Do not send it again today; your owner can report it on the problem's page." : "Nothing was saved."].filter(Boolean).join(" "),
+  // A failure of the store after the row was written looks the same as one before it: "not saved" would be a guess. The store keeps the
+  // same report of the same sender once a day (lib/reports.ts saveReport), so the same call again is safe.
+  const unsure = res.status >= 500 && body.error !== "not_set_up";
+  const scope = res.status === 400 ? "fix" : unsure || (res.status === 429 && body.error === "too_fast") ? "wait" : "stop";
+  return fail({ error: typeof body.error === "string" && body.error !== "ok" ? body.error : "refused", reported: unsure ? null : false, status: res.status, scope,
+    hint: unsure ? "Not confirmed: it may or may not have been saved. Make the same call again after a minute: the same report from the same address is kept once."
+      : [said, scope === "wait" ? "Nothing was saved. Make the same call again after a minute." : scope === "stop" ? "Nothing was saved. Do not send it again today; your owner can report it on the problem's page." : "Nothing was saved."].filter(Boolean).join(" "),
     ...(scope === "wait" ? { retry_after_seconds: 60 } : {}) });
 }
 

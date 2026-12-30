@@ -304,20 +304,41 @@ test("lts_report_problem sends the report form of the problem's page, and says w
   assert.equal(settled.isError, false);
   assert.deepEqual(R.seen[1].body, { domain: "math", problem: "erdos-2.R1.H1", reason: "settled", text, link: "https://example.org/paper" });
   // The site's refusals: its code and words, what to do, and never "reported".
+  let from = 0;
   for (const [answer, scope, code] of [[[429, { error: "too_many_from_you", message: "You have sent several reports today, so this one was not saved. Please try again tomorrow." }], "stop", "too_many_from_you"],
     [[429, { error: "too_fast", message: "Too many reports at once, so this one was not saved. Please try again in a minute." }], "wait", "too_fast"],
     [[400, { error: "invalid", errors: [{ field: "problem", message: "This problem is not on the site." }] }], "fix", "invalid"],
-    [[503, { error: "not_set_up", message: "Reports are not open yet. Nothing was saved." }], "stop", "not_set_up"], [[503, { error: "unavailable", message: "Nothing was saved. Please try again in a minute." }], "wait", "unavailable"],
+    [[503, { error: "not_set_up", message: "Reports are not open yet. Nothing was saved." }], "stop", "not_set_up"],
     [[404, { error: "not_found" }], "stop", "not_found"], [[200, { ok: false }], "stop", "refused"]]) {
     R.answer = answer;
-    const r = await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text });
+    const r = await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, { ip: `198.51.100.${++from}` });
     assert.equal(r.isError, true, code);
     assert.deepEqual([r.data.error, r.data.reported, r.data.scope, r.data.status], [code, false, scope, answer[0]]);
     assert.match(r.data.hint, /Nothing was saved/);
+    assert.doesNotMatch(r.data.hint, /undefined/);
     assert.equal("retry_after_seconds" in r.data, scope === "wait");
   }
-  assert.match((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text })).data.hint, /^(?!.*undefined)/);
+  // The store failed, before or after the row was written (the route cannot tell, and says "Nothing was saved"): the tool does not repeat that guess
+  for (const answer of [[503, { error: "unavailable", message: "Nothing was saved. Please try again in a minute." }], [500, { error: "bad_answer" }], [502, {}]]) {
+    R.answer = answer;
+    const r = await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, { ip: `198.51.100.${++from}` });
+    assert.deepEqual([r.isError, r.data.reported, r.data.scope, r.data.retry_after_seconds], [true, null, "wait", 60]);
+    assert.match(r.data.hint, /^Not confirmed: it may or may not have been saved\./);
+    assert.doesNotMatch(r.data.hint, /Nothing was saved/);
+  }
   R.answer = null;
+  // This server's own brake, in front of the route: two a minute per address, twenty a minute for everybody
+  const before = R.seen.length, same = { ip: "198.51.100.200" };
+  assert.equal((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, same)).isError, false);
+  assert.equal((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, same)).isError, false);
+  const third = await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, same);
+  assert.deepEqual([third.isError, third.data.error, third.data.reported, third.data.scope], [true, "rate_limited", false, "wait"]);
+  assert.ok(third.data.retry_after_seconds >= 1 && third.data.retry_after_seconds <= 60);
+  assert.equal(R.seen.length, before + 2, "the third call never reached the route");
+  let passed = 0;
+  for (let i = 0; i < 14; i++) if (!(await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text }, { ip: `203.0.113.${100 + i}` })).isError) passed++;
+  assert.ok(passed < 14 && R.seen.length <= before + 2 + passed, "many addresses at once are slowed too");
+  assert.match(root("lib/mcp-tools.ts"), /const COSTLY = new Set\(\[[^\]]*"lts_report_problem"/);
   switches("1", "0");
   assert.equal((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text })).data.error, "not_enabled");
   switches("1", "1");
