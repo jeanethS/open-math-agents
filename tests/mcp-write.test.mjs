@@ -14,7 +14,7 @@ import { desk, door, route, rpc, switches, tool } from "./mcp_stub.mjs";
 console.error = () => {};
 const dir = mkdtempSync(join(tmpdir(), "oma-mcp-"));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
-const WRITES = ["lts_claim_problem", "lts_beat", "lts_release_problem", "lts_prepare_submission", "lts_submit_proof"];
+const WRITES = ["lts_claim_problem", "lts_beat", "lts_release_problem", "lts_prepare_submission", "lts_submit_proof", "lts_report_problem"];
 const root = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const reset = () => { desk.leases.length = desk.events.length = desk.calls.length = 0; desk.down = false; };
 
@@ -66,7 +66,7 @@ test("write tools: hidden and refused until MCP_WRITE is 1, and annotated", asyn
   switches("1", "1");
   const tools = (await rpc("tools/list")).result.tools;
   const hints = Object.fromEntries(tools.filter((t) => WRITES.includes(t.name)).map((t) => [t.name, [t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.idempotentHint]]));
-  assert.deepEqual(hints, { lts_claim_problem: [false, false, false], lts_beat: [false, false, true], lts_release_problem: [false, true, false], lts_prepare_submission: [true, false, false], lts_submit_proof: [false, false, true] });
+  assert.deepEqual(hints, { lts_claim_problem: [false, false, false], lts_beat: [false, false, true], lts_release_problem: [false, true, false], lts_prepare_submission: [true, false, false], lts_submit_proof: [false, false, true], lts_report_problem: [false, false, true] });
   for (const t of tools) assert.equal(t.inputSchema.additionalProperties, false, t.name);
 });
 
@@ -268,4 +268,57 @@ test("submit: another's key, a changed file, a sorry, a private key, no local ch
   for (let i = 0; i < 25; i++) last = await tool("lts_submit_proof", good, { ip: "192.0.2.77" });
   assert.equal(last.data.error, "rate_limited");
   assert.ok(last.data.retry_after_seconds > 0);
+});
+
+test("lts_report_problem sends the report form of the problem's page, and says what the site answered", async () => {
+  switches("1", "1");
+  const R = (globalThis.__mcpReports ??= { seen: [], answer: null });
+  R.seen.length = 0; R.answer = null;
+  const core = await import("../lib/reports-core.ts"), { sameOrigin } = await import("../lib/authcore.ts");
+  const t = (await rpc("tools/list")).result.tools.find((x) => x.name === "lts_report_problem");
+  assert.deepEqual(t.inputSchema.properties.reason.enum, [...core.REASONS]);
+  assert.deepEqual(t.inputSchema.properties.section.enum, [...core.REPORT_DOMAINS]);
+  assert.deepEqual([t.inputSchema.properties.text.minLength, t.inputSchema.properties.text.maxLength], [core.TEXT_MIN, core.TEXT_MAX]);
+  const text = "EXAMPLE ONLY: the Lean statement drops the hypothesis n > 1 of the source.";
+  // What the route checks first is refused here, and nothing is sent.
+  for (const args of [{}, { problem: "wiki-1", reason: "statement" }, { problem: "wiki-1", reason: "wrong", text }, { problem: "a b", reason: "statement", text }, { problem: "wiki-1", reason: "statement", text: "short" },
+    { problem: "wiki-1", reason: "statement", text: "x".repeat(1001) }, { problem: "wiki-1", reason: "statement", text, section: "art" }, { problem: "wiki-1", reason: "statement", text, link: "https://example.org/a" },
+    { problem: "wiki-1", reason: "settled", text }, { problem: "wiki-1", reason: "settled", text, link: "http://example.org/a" }, { problem: "wiki-1", reason: "settled", text, link: "javascript:alert(1)" }]) {
+    const r = await tool("lts_report_problem", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.equal(r.data.error, "invalid_arguments", JSON.stringify(args));
+  }
+  assert.equal(R.seen.length, 0);
+  const sent = await tool("lts_report_problem", { problem: "wiki-1", reason: "statement", text }, { ip: "203.0.113.9" });
+  assert.equal(sent.isError, false);
+  assert.deepEqual([sent.data.reported, sent.data.problem, sent.data.section, sent.data.reason], [true, "wiki-1", "math", "statement"]);
+  assert.match(sent.data.what_happens, /no points/);
+  assert.equal(R.seen.length, 1);
+  const [one] = R.seen;
+  assert.deepEqual(one.body, { domain: "math", problem: "wiki-1", reason: "statement", text });
+  assert.equal(one.method, "POST");
+  assert.equal(new URL(one.url).pathname, "/api/proposals/report");
+  assert.equal(sameOrigin(one.url, one.origin, null), true, "the route's own check accepts it");
+  assert.equal(one.ip, "203.0.113.9", "the caller's address goes with it: the daily limits count them, not the server");
+  const settled = await tool("lts_report_problem", { problem: "erdos-2.R1.H1", section: "math", reason: "settled", text, link: "https://example.org/paper" });
+  assert.equal(settled.isError, false);
+  assert.deepEqual(R.seen[1].body, { domain: "math", problem: "erdos-2.R1.H1", reason: "settled", text, link: "https://example.org/paper" });
+  // The site's refusals: its code and words, what to do, and never "reported".
+  for (const [answer, scope, code] of [[[429, { error: "too_many_from_you", message: "You have sent several reports today, so this one was not saved. Please try again tomorrow." }], "stop", "too_many_from_you"],
+    [[429, { error: "too_fast", message: "Too many reports at once, so this one was not saved. Please try again in a minute." }], "wait", "too_fast"],
+    [[400, { error: "invalid", errors: [{ field: "problem", message: "This problem is not on the site." }] }], "fix", "invalid"],
+    [[503, { error: "not_set_up", message: "Reports are not open yet. Nothing was saved." }], "stop", "not_set_up"], [[503, { error: "unavailable", message: "Nothing was saved. Please try again in a minute." }], "wait", "unavailable"],
+    [[404, { error: "not_found" }], "stop", "not_found"], [[200, { ok: false }], "stop", "refused"]]) {
+    R.answer = answer;
+    const r = await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text });
+    assert.equal(r.isError, true, code);
+    assert.deepEqual([r.data.error, r.data.reported, r.data.scope, r.data.status], [code, false, scope, answer[0]]);
+    assert.match(r.data.hint, /Nothing was saved/);
+    assert.equal("retry_after_seconds" in r.data, scope === "wait");
+  }
+  assert.match((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text })).data.hint, /^(?!.*undefined)/);
+  R.answer = null;
+  switches("1", "0");
+  assert.equal((await tool("lts_report_problem", { problem: "wiki-1", reason: "typo", text })).data.error, "not_enabled");
+  switches("1", "1");
 });
