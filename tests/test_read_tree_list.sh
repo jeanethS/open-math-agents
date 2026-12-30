@@ -39,7 +39,8 @@ cat > "$T/server.py" <<'EOF'
 import hashlib, http.server, io, json, subprocess, sys, tarfile, zipfile
 git, repo, old, token, d = sys.argv[1:]
 run = lambda *a: subprocess.run([git, "-C", repo, *a], check=True, capture_output=True).stdout
-def artifact(bad):
+def artifact(bad, made={}):
+    if bad in made: return made[bad]  # the same bytes for the listing's digest and the download, whatever second each is asked in
     files = {p: h.split()[::2] for r in run("ls-tree", "-r", "-z", old).decode().split("\0") if r for h, p in [r.split("\t")]}
     if bad == "list": files.pop("lib/l.ts")
     out = io.BytesIO(); z = io.BytesIO()
@@ -49,7 +50,7 @@ def artifact(bad):
             if p.startswith(("tools/", "data/")) and p != "tools/link": add(p, run("cat-file", "blob", files[p][1]) if bad != "bytes" else b"wrong")
         add("index.json", json.dumps({"commit": old, "files": files}).encode())
     with zipfile.ZipFile(z, "w") as f: f.writestr("check-source.tar.gz", out.getvalue())
-    return z.getvalue()
+    made[bad] = z.getvalue(); return made[bad]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body=b""):
