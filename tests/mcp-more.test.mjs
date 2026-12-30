@@ -671,15 +671,21 @@ test("lts_prepare_science_result: the files and the pull request of a result tha
   assert.deepEqual([d.section, d.id, d.sent, d.pull_request.title, d.pull_request.only_these_files], ["physics", "phys-1", false, "Physics result: phys-1", true]);
   assert.ok(d.files.length >= 2 && d.files.every((f) => f.path.startsWith("evidence/physics/phys-1/alice-1/") && f.what));
   assert.deepEqual(d.pull_request.body_lines, ["Lease: none", "Agent: <the tool you run in>", "Model: <its model id>"]);
-  assert.match(d.check_first, /^python3 -I tools\/physics_evidence_check\.py --author alice --problem phys-1 evidence\/physics\/phys-1\/alice-1\//);
+  assert.equal(d.check_first, `python3 -I tools/physics_evidence_check.py --author alice --problem phys-1 ${d.files.map((f) => f.path).join(" ")}`);
   assert.match(d.sends, /^Nothing was sent\./);
   assert.match(d.script, /^#!\/bin\/sh\n/);
-  assert.doesNotMatch(d.script, /\bgit (add|commit|push|checkout|reset|clean)\b|--force|curl|rm -r/, "no local git repository is read or changed");
+  assert.doesNotMatch(d.script, /\bgit (add|commit|push|checkout|reset|clean)\b|--force|curl/, "no local git repository is read or changed");
   // a later contribution has its own folder and its own branch
   const two = await good("lts_prepare_science_result", { section: "physics", id: "phys-1", handle: "alice", contribution: 2 });
   assert.ok(two.files.every((f) => f.path.startsWith("evidence/physics/phys-1/alice-2/")));
   assert.match(two.script, /BR='result\/phys-1-alice-2'/);
   assert.doesNotMatch(JSON.stringify(two), /alice-1\b/);
+  // the folder is numbered at its own place, also when the problem's id begins with the handle
+  const same = await good("lts_prepare_science_result", { section: "physics", id: "phys-2", handle: "phys", contribution: 2 });
+  assert.ok(same.files.every((f) => f.path.startsWith("evidence/physics/phys-2/phys-2/")), same.files[0].path);
+  assert.match(same.check_first, / --author phys --problem phys-2 evidence\/physics\/phys-2\/phys-2\//);
+  const one = await good("lts_prepare_science_result", { section: "physics", id: "phys-1", handle: "phys", contribution: 2 });
+  assert.ok(one.files.every((f) => f.path.startsWith("evidence/physics/phys-1/phys-2/")), one.files[0].path);
   // what cannot be prepared
   assert.equal((await bad("lts_prepare_science_result", { section: "physics", id: "no-such-problem", handle: "alice" }, "not_found")).error, "not_found");
   await bad("lts_prepare_science_result", { section: "biology", id: "phys-1", handle: "alice" });
@@ -689,43 +695,71 @@ test("lts_prepare_science_result: the files and the pull request of a result tha
   await bad("lts_prepare_science_result", { section: "physics", id: "phys-1" });
   await bad("lts_prepare_science_result", { section: "physics", id: "phys-1", handle: "alice", contribution: 0 });
 
-  // The script itself, run with a gh that only writes down its calls: nothing reaches GitHub.
-  const [{ mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, chmodSync, rmSync }, { spawnSync }, { tmpdir }, { join, dirname }] =
+  // The script itself, run with a gh that only writes down its calls and answers as GitHub would: nothing reaches GitHub.
+  const [{ mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, renameSync, chmodSync, rmSync }, { spawnSync }, { tmpdir }, { join, dirname }] =
     await Promise.all([import("node:fs"), import("node:child_process"), import("node:os"), import("node:path")]);
-  const dir = mkdtempSync(join(tmpdir(), "science-result-")), bin = join(dir, "bin"), log = join(dir, "gh.log");
+  const dir = mkdtempSync(join(tmpdir(), "science-result-")), bin = join(dir, "bin"), log = join(dir, "gh.log"), puts = join(dir, "gh.puts");
+  const up = /UP='([^']+)'/.exec(d.script)[1], fork = `alice/${up.split("/")[1]}`, br = "result/phys-1-alice-1";
   mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), ['#!/bin/sh', `printf '%s\\n' "$*" >> '${log}'`, 'case "$*" in *git/ref/heads/main*) echo abc123;; esac',
-    `for a in "$@"; do case "$a" in content=@*) printf 'CONTENT %s\\n' "$(cat "\${a#content=@}")" >> '${log}';; esac; done`, ""].join("\n"));
+  writeFileSync(join(bin, "gh"), ["#!/bin/sh", `printf '%s\\n' "$*" >> '${log}'`,
+    `for a in "$@"; do case "$a" in content=@*) printf 'CONTENT %s\\n' "$(cat "\${a#content=@}")" >> '${log}';; esac; done`,
+    'case "$*" in',
+    '  "api user --jq .login") echo "${GH_LOGIN:-alice}";;',
+    '  "api repos/"*"/compare/main..."*) echo "${GH_AHEAD:-0}";;',
+    `  "api repos/"*"/compare/"*) LC_ALL=C sort '${puts}' | sed 's/^/added /'; if [ -n "\${GH_EXTRA:-}" ]; then echo "added proofs/x.lean"; fi;;`,
+    '  "api repos/"*"/git/ref/heads/main --jq .object.sha") echo abc123;;',
+    `  "api -X PUT "*) p=$4; echo "\${p#*/contents/}" >> '${puts}'; if [ -n "\${GH_PUT_FAILS:-}" ] && [ "$(wc -l < '${puts}')" -ge 2 ]; then echo "gh: Unprocessable (HTTP 422)" >&2; exit 1; fi;;`,
+    '  "api -X POST "*) ;;',
+    '  "api repos/"*"/contents/"*) if [ -z "${GH_ON_MAIN:-}" ]; then exit 1; fi;;',
+    `  "api repos/"*) if [ -n "\${GH_NO_FORK:-}" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; if [ -n "\${GH_DOWN:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi; echo "true \${GH_PARENT:-${up}}";;`,
+    "esac", ""].join("\n"));
   chmodSync(join(bin, "gh"), 0o755);
-  const run = (env = {}) => spawnSync("sh", ["-c", d.script], { cwd: dir, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, AGENT: "test agent", MODEL: "m-1", ...env } });
+  const run = (env = {}) => { rmSync(log, { force: true }); rmSync(puts, { force: true }); const r = spawnSync("sh", ["-c", d.script], { cwd: dir, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, AGENT: "test agent", MODEL: "m-1", ...env } }); return { ...r, log: existsSync(log) ? readFileSync(log, "utf8") : "" }; };
+  const untouched = (r, why) => { assert.notEqual(r.status, 0, why); assert.doesNotMatch(r.log, /-X |repo fork|repo sync|pr create/, why); assert.doesNotMatch(r.stderr, /was made/, why); };
   try {
     // no file yet: it stops before the first call
     let r = run();
-    assert.notEqual(r.status, 0); assert.match(r.stderr, /is missing or is not a regular file/); assert.equal(existsSync(log), false);
+    untouched(r, "no file"); assert.match(r.stderr, /is missing, empty or not a regular file/); assert.equal(r.log, "");
     for (const f of d.files) { mkdirSync(dirname(join(dir, f.path)), { recursive: true }); writeFileSync(join(dir, f.path), `EXAMPLE ONLY ${f.path}\n`); }
     writeFileSync(join(dir, dirname(d.files[0].path), "another.txt"), "EXAMPLE ONLY: beside the result, not part of it\n");
-    // AGENT not set: the same
-    r = run({ AGENT: "" });
-    assert.notEqual(r.status, 0); assert.equal(existsSync(log), false);
-    // a link in the place of a file: the same
+    r = run({ AGENT: "" }); untouched(r, "AGENT not set"); assert.equal(r.log, "");
+    // a link in the place of a file, an empty file, a folder reached through a link: before the first call too
     const last = join(dir, d.files.at(-1).path), kept = readFileSync(last, "utf8");
     rmSync(last); symlinkSync("/etc/hostname", last);
-    r = run();
-    assert.notEqual(r.status, 0); assert.match(r.stderr, /is missing or is not a regular file/); assert.equal(existsSync(log), false);
-    rmSync(last); writeFileSync(last, kept);
+    r = run(); untouched(r, "a link"); assert.equal(r.log, "");
+    rmSync(last); writeFileSync(last, "");
+    r = run(); untouched(r, "an empty file"); assert.equal(r.log, "");
+    writeFileSync(last, kept);
+    const folder = join(dir, dirname(d.files[0].path)), moved = join(dir, "elsewhere");
+    renameSync(folder, moved); symlinkSync(moved, folder);
+    r = run(); untouched(r, "a linked folder"); assert.match(r.stderr, /is reached through a link/); assert.equal(r.log, "");
+    rmSync(folder); renameSync(moved, folder);
+    // signed in as someone else, a fork of another repository, a fork that cannot be read, a fork ahead of main, a path already there: nothing is written
+    r = run({ GH_LOGIN: "bob" }); untouched(r, "another login"); assert.match(r.stderr, /gh is not signed in as alice/);
+    r = run({ GH_LOGIN: "Alice" }); assert.equal(r.status, 0, "a login differs by case only");
+    r = run({ GH_PARENT: "someone/else" }); untouched(r, "another parent"); assert.match(r.stderr, /is not your fork of/);
+    r = run({ GH_DOWN: "1" }); untouched(r, "the fork unread"); assert.match(r.stderr, /your fork could not be read: gh: Server Error/);
+    r = run({ GH_AHEAD: "3" }); assert.notEqual(r.status, 0); assert.doesNotMatch(r.log, /-X |pr create/); assert.match(r.stderr, /holds commits that/);
+    r = run({ GH_ON_MAIN: "1" }); assert.notEqual(r.status, 0); assert.doesNotMatch(r.log, /-X |pr create/); assert.match(r.stderr, /is already on main/);
+    // no fork yet: it is made, and only then
+    r = run({ GH_NO_FORK: "1" }); assert.equal(r.status, 0, r.stderr); assert.ok(r.log.includes(`repo fork ${up} --clone=false\n`));
+    // a second file refused, or a branch that adds something else: no pull request, and the branch that was made is named
+    r = run({ GH_PUT_FAILS: "1" }); assert.notEqual(r.status, 0); assert.doesNotMatch(r.log, /pr create/); assert.match(r.stderr, new RegExp(`The branch ${br} of ${fork} was made and may hold part of the files\\. No pull request was opened\\.`));
+    r = run({ GH_EXTRA: "1" }); assert.notEqual(r.status, 0); assert.doesNotMatch(r.log, /pr create/); assert.match(r.stderr, /does not add exactly the files of this result/); assert.match(r.stderr, /was made/);
     // all in place
     r = run();
-    assert.equal(r.status, 0, r.stderr);
-    const text = readFileSync(log, "utf8"), calls = text.split("\n"), up = /UP='([^']+)'/.exec(d.script)[1], fork = `alice/${up.split("/")[1]}`, br = "result/phys-1-alice-1";
+    assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /was made/); assert.doesNotMatch(r.log, /repo fork/);
+    const calls = r.log.split("\n");
     assert.deepEqual(calls.filter((c) => /^(repo|api|pr) /.test(c)).map((c) => c.split(" ").slice(0, c.startsWith("api -X") ? 4 : 3).join(" ")), [
-      `repo view ${fork}`, `repo sync ${fork}`, `api repos/${fork}/git/ref/heads/main --jq`, `api -X POST repos/${fork}/git/refs`,
-      ...d.files.map((f) => `api -X PUT repos/${fork}/contents/${f.path}`), `pr create --repo`,
+      "api user --jq", `api repos/${fork} --jq`, `repo sync ${fork}`, `api repos/${fork}/git/ref/heads/main --jq`, `api repos/${up}/compare/main...abc123 --jq`,
+      ...d.files.map((f) => `api repos/${fork}/contents/${f.path}?ref=abc123`), `api -X POST repos/${fork}/git/refs`,
+      ...d.files.map((f) => `api -X PUT repos/${fork}/contents/${f.path}`), `api repos/${fork}/compare/abc123...${br} --jq`, "pr create --repo",
     ]);
-    assert.ok(text.includes(`repo sync ${fork} --source ${up} --branch main\n`));
-    assert.ok(text.includes(`-f ref=refs/heads/${br} -f sha=abc123\n`), "the new branch starts at the fork's main, just brought up to date");
+    assert.ok(r.log.includes(`repo sync ${fork} --source ${up} --branch main\n`));
+    assert.ok(r.log.includes(`-f ref=refs/heads/${br} -f sha=abc123\n`), "the new branch starts at exactly the commit that was checked");
     assert.equal(calls.filter((c) => c.startsWith("api -X PUT ")).every((c) => c.includes(` -f branch=${br} -f message=Physics result: phys-1 `)), true);
     assert.deepEqual(calls.filter((c) => c.startsWith("CONTENT ")).map((c) => Buffer.from(c.slice(8), "base64").toString()), d.files.map((f) => `EXAMPLE ONLY ${f.path}\n`), "each file whole, and no other");
-    assert.ok(text.includes(`pr create --repo ${up} --base main --head alice:${br} --title Physics result: phys-1 --body Lease: none\nAgent: test agent\nModel: m-1\n`));
-    assert.doesNotMatch(text, /another\.txt/);
+    assert.ok(r.log.includes(`pr create --repo ${up} --base main --head alice:${br} --title Physics result: phys-1 --body Lease: none\nAgent: test agent\nModel: m-1\n`));
+    assert.doesNotMatch(r.log, /another\.txt/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

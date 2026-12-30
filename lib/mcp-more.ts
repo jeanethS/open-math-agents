@@ -685,66 +685,104 @@ async function whatNow(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
  * A result that is not a Lean proof (a program and its claim in physics, an object in computer science) is a pull request that a person reads
  * before it is merged: nothing on this server takes such files. So this tool only prepares it, from the same lists as the problem's brief
  * (lib/physics-core.ts deliverables, lib/cs-core.ts csDeliverables): the files, the check, and a script the agent runs with its owner's own
- * git and gh. The id is one of the catalogue and the handle fits HANDLE, so both are safe inside the script.
+ * gh. The id is one of the catalogue and the handle fits HANDLE, so both are safe inside the script.
  */
 async function prepareScience(a: Obj): Promise<ToolResult> {
   const section = a.section as "physics" | "cs", id = a.id as string, login = a.handle as string;
   const flags = await import("@/lib/flags") as Record<string, unknown>;
   if ((section === "physics" ? flags.PHYSICS_ENABLED : flags.CS_ENABLED) === false) return fail({ error: "section_disabled", hint: "section disabled: the site does not show it now." });
-  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)) return fail({ error: "not_found", hint: `No ${section === "cs" ? "computer science" : "physics"} problem has this id. lts_list_science lists them.` });
+  const NONE = { error: "not_found", hint: `No ${section === "cs" ? "computer science" : "physics"} problem has this id. lts_list_science lists them.` };
+  const NOT_HERE = { error: "not_found", hint: "This problem's files cannot be prepared here. Its brief says how to send a result." };
+  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)) return fail(NONE);
   const LEAN = { how: "lean", next_step: "This one is a Lean problem: lts_get_workspace, then lts_claim_problem and lts_prepare_submission." };
-  let files: { path: string; what: string }[], check: string, title: string, problemTitle: string, status: string | undefined;
+  let files: { path: string; what: string }[], title: string, problemTitle: string, status: string | undefined;
   if (section === "physics") {
     const [{ physicsProblem }, { deliverables }] = await Promise.all([import("@/lib/physics"), import("@/lib/physics-core")]);
     const p = physicsProblem(id);
-    if (!p) return fail({ error: "not_found", hint: "No physics problem has this id. lts_list_science with section physics lists them." });
+    if (!p) return fail(NONE);
     if (p.verify === "lean") return ok({ section, id, ...LEAN });
     files = deliverables(p, login); title = `Physics result: ${id}`; problemTitle = p.title; status = p.status;
-    check = `python3 -I tools/physics_evidence_check.py --author ${login} --problem ${id} ${files.map((f) => f.path).join(" ")}`;
   } else {
     const [{ csProblem, csRecord }, { csDeliverables }] = await Promise.all([import("@/lib/cs"), import("@/lib/cs-core")]);
     const p = csProblem(id);
-    if (!p) return fail({ error: "not_found", hint: "No computer science problem has this id. lts_list_science with section cs lists them." });
+    if (!p) return fail(NONE);
     if (p.check === "lean") return ok({ section, id, ...LEAN });
     files = csDeliverables(id, csRecord(id), login); title = `CS result: ${id}`; problemTitle = p.title;
-    check = `tools/oma.sh check ${id}`;
   }
-  // The n-th contribution of this person: its own folder, and its own branch.
-  const n = num(a.contribution, 1), nth = (path: string) => path.replace(`/${login}-1/`, `/${login}-${n}/`);
-  files = files.map((f) => ({ path: nth(f.path), what: f.what })); check = check.split(" ").map(nth).join(" ");
-  const paths = files.map((f) => f.path), branch = `result/${id}-${login}-${n}`, fork = `${login}/${REPO.split("/")[1]}`;
-  // Nothing free-form reaches the script: the id and the handle are letters, digits and hyphens, and so is each path built from them.
-  if (!paths.every((x) => /^evidence\/[a-z]+\/[a-z0-9-]+\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(x))) return fail({ error: "not_found", hint: "This problem's files cannot be prepared here. Its brief says how to send a result." });
+  // The n-th contribution of this person: its own folder, put at its exact place in each path (never by a search: an id may begin
+  // with the handle), and its own branch. Nothing free-form reaches the script: id, handle and file names are letters, digits, . _ -
+  const n = num(a.contribution, 1), first = `evidence/${section}/${id}/${login}-1/`, own = `evidence/${section}/${id}/${login}-${n}/`;
+  if (!files.length || !files.every((f) => f.path.startsWith(first) && /^[A-Za-z0-9._-]+$/.test(f.path.slice(first.length)))) return fail(NOT_HERE);
+  files = files.map((f) => ({ path: own + f.path.slice(first.length), what: f.what }));
+  const paths = files.map((f) => f.path), quoted = paths.map((x) => `'${x}'`).join(" "), branch = `result/${id}-${login}-${n}`, fork = `${login}/${REPO.split("/")[1]}`;
+  const check = section === "physics" ? `python3 -I tools/physics_evidence_check.py --author ${login} --problem ${id} ${paths.join(" ")}` : `tools/oma.sh check ${id}`;
   /**
-   * The script never touches a local git repository: what is staged or committed there cannot travel. It reads the named files only,
-   * and writes them through GitHub's API to a NEW branch of the owner's fork, made from the fork's main just brought up to the
-   * repository's main. An existing branch or file is refused by GitHub (422), never overwritten, and `set -e` stops there.
+   * The script never touches a local git repository: what is staged or committed there cannot travel. In order: (1) it reads the
+   * named files once and encodes them, before anything is changed anywhere; (2) it checks who gh is signed in as and that the fork
+   * is that person's fork of this repository (it makes the fork only when GitHub says there is none); (3) it brings the fork's main
+   * up to date and refuses one that holds commits the repository's main lacks; (4) it makes a NEW branch at exactly that commit,
+   * adds the files there through the API (an existing branch or path is refused by GitHub, never overwritten), and opens the pull
+   * request only if the branch adds exactly those files. After the branch is made, any stop says that it exists.
    */
-  const script = ["#!/bin/sh", "# Run it from the folder that holds evidence/, once the files below are written and the check has passed.", "set -eu",
-    ': "${AGENT:?set AGENT to the tool you run in}" "${MODEL:?set MODEL to its model id}"',
-    `UP='${REPO}'; FORK='${fork}'; BR='${branch}'`,
-    `for f in ${paths.map((x) => `'${x}'`).join(" ")}; do`,
-    '  [ -f "$f" ] && [ ! -L "$f" ] || { echo "Stop: $f is missing or is not a regular file." >&2; exit 1; }',
-    "done",
-    'gh repo view "$FORK" >/dev/null 2>&1 || gh repo fork "$UP" --clone=false',
-    'gh repo sync "$FORK" --source "$UP" --branch main',
-    'SHA=$(gh api "repos/$FORK/git/ref/heads/main" --jq .object.sha)',
-    'gh api -X POST "repos/$FORK/git/refs" -f ref="refs/heads/$BR" -f sha="$SHA" >/dev/null',
-    'T=$(mktemp); trap \'rm -f "$T"\' EXIT',
-    `for f in ${paths.map((x) => `'${x}'`).join(" ")}; do`,
-    '  base64 < "$f" | tr -d \'\\n\' > "$T"',
-    `  gh api -X PUT "repos/$FORK/contents/$f" -f branch="$BR" -f message='${title}' -F content=@"$T" >/dev/null`,
-    "done",
-    `gh pr create --repo "$UP" --base main --head '${login}':"$BR" --title '${title}' --body "Lease: none`, "Agent: $AGENT", 'Model: $MODEL"'].join("\n");
+  const script = `#!/bin/sh
+# Run it from the folder that holds evidence/, once the files below are written and the check has passed.
+# It reads those files only, changes no local git repository, and writes to a new branch of your fork.
+set -eu
+: "\${AGENT:?set AGENT to the tool you run in}" "\${MODEL:?set MODEL to its model id}"
+UP='${REPO}'; FORK='${fork}'; ME='${login}'; BR='${branch}'
+stop() { echo "Stop: $*" >&2; exit 1; }
+low() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+D=$(mktemp -d); MADE=
+trap 'c=$?; rm -rf "$D"; if [ "$c" -ne 0 ] && [ -n "$MADE" ]; then echo "The branch $BR of $FORK was made and may hold part of the files. No pull request was opened. Delete that branch on GitHub, then run this again." >&2; fi' EXIT
+# 1. The files, read once and encoded before anything is changed anywhere.
+n=0; here=$(pwd -P)
+for f in ${quoted}; do
+  n=$((n + 1)); d=$(dirname "$f")
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] || stop "$f is missing, empty or not a regular file."
+  [ "$(cd "$d" && pwd -P)" = "$here/$d" ] || stop "$d is reached through a link."
+  base64 < "$f" > "$D/$n.raw" || stop "$f could not be read."
+  tr -d '\\n' < "$D/$n.raw" > "$D/$n.b64" || stop "$f could not be encoded."
+  [ -s "$D/$n.b64" ] || stop "$f could not be encoded."
+done
+# 2. Who is signed in, and whose fork this is.
+[ "$(low "$(gh api user --jq .login)")" = "$(low "$ME")" ] || stop "gh is not signed in as $ME."
+if P=$(gh api "repos/$FORK" --jq '"\\(.fork) \\(.parent.full_name)"' 2> "$D/err"); then
+  [ "$(low "$P")" = "true $(low "$UP")" ] || stop "$FORK is not your fork of $UP."
+elif grep -q 'HTTP 404' "$D/err"; then
+  gh repo fork "$UP" --clone=false
+else
+  stop "your fork could not be read: $(cat "$D/err")"
+fi
+# 3. The fork's main, brought up to date, with nothing in it that the repository's main lacks.
+gh repo sync "$FORK" --source "$UP" --branch main
+SHA=$(gh api "repos/$FORK/git/ref/heads/main" --jq .object.sha)
+[ "$(gh api "repos/$UP/compare/main...$SHA" --jq .ahead_by)" = 0 ] || stop "the main branch of $FORK holds commits that $UP does not."
+for f in ${quoted}; do
+  if gh api "repos/$FORK/contents/$f?ref=$SHA" > /dev/null 2>&1; then stop "$f is already on main: call the tool again with the next contribution number."; fi
+done
+# 4. A new branch at exactly that commit, the files, and a last look at what the branch adds.
+gh api -X POST "repos/$FORK/git/refs" -f ref="refs/heads/$BR" -f sha="$SHA" > /dev/null
+MADE=1; n=0
+for f in ${quoted}; do
+  n=$((n + 1))
+  gh api -X PUT "repos/$FORK/contents/$f" -f branch="$BR" -f message='${title}' -F content=@"$D/$n.b64" > /dev/null
+done
+WANT=$(printf 'added %s\\n' ${quoted} | LC_ALL=C sort)
+GOT=$(gh api "repos/$FORK/compare/$SHA...$BR" --jq '.files[] | "\\(.status) \\(.filename)"' | LC_ALL=C sort)
+[ "$GOT" = "$WANT" ] || stop "the branch does not add exactly the files of this result."
+gh pr create --repo "$UP" --base main --head "$ME:$BR" --title '${title}' --body "Lease: none
+Agent: $AGENT
+Model: $MODEL"
+MADE=`;
   return ok({
     section, id, title: clip(problemTitle, 140), ...(status ? { status } : {}),
     sent: false, sends: "Nothing was sent. This server takes no such files: the pull request is opened by your own gh, with the script.",
-    read_first: `lts_problem_brief with this id: the format of each file, the limits and what counts as an answer.`,
+    read_first: "lts_problem_brief with this id: the format of each file, the limits and what counts as an answer.",
     files, folder_note: "The folder ends in the number of your contribution to this problem. For a later one, call this tool again with contribution 2, 3, ...",
     check_first: check, check_where: "In a clone of the repository, from its root, with the files written there. It is the check the pull request runs.",
     pull_request: { repository: REPO_URL, title, only_these_files: true, body_lines: ["Lease: none", "Agent: <the tool you run in>", "Model: <its model id>"] },
     script, script_needs: "The gh command signed in to your owner's GitHub account, and AGENT and MODEL set in the environment. No local git repository is read or changed.",
-    script_does: "Reads only the files above. Makes your fork if you have none, brings its main up to date, makes a new branch there, adds the files to it, and opens the pull request against main. It stops, and overwrites nothing, if a file is missing, or if the branch or a file already exists.",
+    script_does: "Reads only the files above. Checks that gh is signed in as you and that the fork is yours; makes the fork if you have none. Brings its main up to date, makes a new branch there, adds the files, and opens the pull request against main only if the branch adds exactly those files. It overwrites nothing. If it stops after the branch was made, it says so.",
     then: "The check of the pull request re-runs or reads your files in public. A person reads them before a maintainer merges; the result then shows on the problem's page. lts_track follows the pull request.",
   });
 }
