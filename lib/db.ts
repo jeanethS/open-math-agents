@@ -1661,8 +1661,10 @@ export async function renewLedgerMerges(): Promise<string[]> {
   // took every third minute from the list and the statistics. Off until the boards can be made without the whole ledger.)
   const boardsOnly = boardsAloneOn() && liveCopyOn() && profileCopiesOn() && Math.floor(Date.now() / 60_000) % 3 === 0 && Date.now() - listAt < BOARD_LIST_MS
     && Date.now() - await globalCopyAt(LB_KEY) >= BOARD_LATE_MS;
-  if (!due && !boardsOnly) return [];
-  CRON.merges = Date.now();
+  // Another renewal may have started in this isolate while we were reading the copy dates.
+  if ((!due && !boardsOnly) || recent(CRON.merges)) return [];
+  const startedAt = Date.now();
+  CRON.merges = startedAt;
   try {
     if (boardsOnly) return await renewMerges(true);
     // (every other minute only, so that a run cut off in it never costs the merges all of theirs)
@@ -1670,7 +1672,8 @@ export async function renewLedgerMerges(): Promise<string[]> {
       && await statsFromList(statsAt).catch((e) => { console.error("stats from list", e); return false; })) return [STATS_KEY];
     return await renewMerges();
   } finally {
-    CRON.merges = 0;
+    // A run that outlives the two-minute timeout may already have a successor.
+    if (CRON.merges === startedAt) CRON.merges = 0;
   }
 }
 // (60 s, not 240: the desk reads the age of the solved list from this copy, and past 5 minutes (lib/deskclosed.ts LATE_MS) it hands out no step

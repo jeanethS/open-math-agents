@@ -168,6 +168,63 @@ test("the renewed copies are what a reader would have made, and hold what was me
   assert.deepEqual(r.stats, [{ problem_id: "Demo4.demo_4", polarity: "proof" }]);
 });
 
+test("one isolate runs only one of two simultaneous ledger renewals", async () => {
+  const db = await isolate();
+  const results = await Promise.all([db.renewLedgerMerges(), db.renewLedgerMerges()]);
+  await settle();
+  assert.deepEqual(results.map((keys) => keys.length).sort(), [0, 3]);
+  assert.equal(reads.ledger, 1);
+  assert.equal(db.CRON.merges, 0);
+});
+
+test("a ledger renewal that starts during the freshness check keeps its marker", async () => {
+  const db = await isolate();
+  const pending = db.renewLedgerMerges();
+  db.CRON.merges = now;
+  assert.deepEqual(await pending, []);
+  assert.equal(db.CRON.merges, now);
+  assert.equal(reads.ledger, 0);
+});
+
+test("a ledger renewal can take over at two minutes, but not a millisecond earlier", async () => {
+  const db = await isolate();
+  const started = now - 119_999;
+  db.CRON.merges = started;
+  assert.deepEqual(await cron(db), []);
+  assert.equal(db.CRON.merges, started);
+  now++;
+  assert.equal((await cron(db)).length, 3);
+  assert.equal(db.CRON.merges, 0);
+});
+
+test("a late ledger renewal cannot clear the marker of its replacement", async (t) => {
+  const db = await isolate(), store = globalThis.__env.DESK_KV, get = store.get;
+  // Hold each run at its first ledger read so the older run can finish during the newer one.
+  const pause = () => ({ entered: Promise.withResolvers(), resume: Promise.withResolvers() });
+  const first = pause(), second = pause(), waiting = [first, second];
+  t.mock.method(store, "get", async (key, options) => {
+    if (key === "ledger:v1:meta" && waiting.length) {
+      const read = waiting.shift();
+      read.entered.resolve();
+      await read.resume.promise;
+    }
+    return get(key, options);
+  });
+  const older = db.renewLedgerMerges();
+  await first.entered.promise;
+  now += 120_000;
+  const newer = db.renewLedgerMerges();
+  await second.entered.promise;
+  first.resume.resolve();
+  await older;
+  const marker = db.CRON.merges;
+  second.resume.resolve();
+  await newer;
+  await settle();
+  assert.equal(marker, now);
+  assert.equal(db.CRON.merges, 0);
+});
+
 test("a copy under 90 seconds old is left alone, and only the start of each copy is read", async () => {
   const db = await isolate();
   await cron(db);
