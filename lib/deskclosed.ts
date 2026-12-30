@@ -6,9 +6,11 @@
  */
 import * as db from "@/lib/db";
 import { submitStore } from "@/lib/submitenv";
+import { ON_MAIN_MAX_AGE_MS } from "@/lib/deskonmain";
 import { twinOf } from "@/lib/taken-core";
 
-// (also the oldest index of main believed here: a reduction merged a moment ago is then missed for no longer than a list that is not late misses it)
+// (the index of main is believed up to ON_MAIN_MAX_AGE_MS old, as for a proof on main: a reduction merged since its last sync is not seen
+// until the next one, which is the limit the desk already had for what the solved list misses; a shorter one would close the desk between syncs)
 export const LATE_MS = 300_000;
 const READ_MS = 1500, AGAIN_MS = 60_000;
 
@@ -25,11 +27,11 @@ export async function splitOnMain(ids: string[], until: number, fresh = false): 
     if (ms <= 0 || typeof store?.mainSplit !== "function") return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const found = await Promise.race([
-      store.mainSplit(unknown, new Date(now), LATE_MS).catch(() => null),
+      store.mainSplit(unknown, new Date(now), ON_MAIN_MAX_AGE_MS).catch(() => null),
       new Promise<null>((res) => { timer = setTimeout(() => res(null), ms); }),
     ]).finally(() => clearTimeout(timer));
     if (!found) return null;
-    if (WHOLE.size > 20_000) WHOLE.clear();
+    if (WHOLE.size > 200_000) WHOLE.clear();
     for (const id of unknown) WHOLE.set(id, now);
     for (const id of found) SPLIT.add(id);
   }

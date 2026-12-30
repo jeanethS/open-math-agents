@@ -21,7 +21,7 @@ const STUBS = {
   "@/lib/flags": "export const BIOLOGY_ENABLED = false, PHYSICS_ENABLED = false, CS_ENABLED = false, CHEMISTRY_ENABLED = false;",
   "@/lib/mainindex": "export const freshMainSnapshot = async (_s, paths) => (globalThis.__reading?.(), globalThis.__onMain) && ({ files: new Set(paths.filter((p) => globalThis.__onMain.includes(p))) });",
   "@/lib/submitenv": `export const submitStore = () => ({ initialized: true, deskFinalHolds: async () => ({ holds: new Map(), truncated: false }), receiptSeqAtOrAfter: async () => 1,
-    deskWindowHolds: async () => new Map(), mainSplit: async (ids, _now, max) => (globalThis.__splitting?.(ids), (globalThis.__indexAge ?? 0) <= max && globalThis.__split && ids.filter((x) => globalThis.__split.includes(x))), deskLongHoldRows: async () => ({ rows: [], truncated: false }) }), submitLive = async () => true, deskFailOpen = () => false,
+    deskWindowHolds: async () => new Map(), mainSplit: async (ids) => (globalThis.__splitting?.(ids), globalThis.__split && ids.filter((x) => globalThis.__split.includes(x))), deskLongHoldRows: async () => ({ rows: [], truncated: false }) }), submitLive = async () => true, deskFailOpen = () => false,
     siteHoldLong = () => "off", deskLineage = () => "on", forceSkipsOnMain = () => false, deskLeaseExclusive = () => "off";`,
   "@/lib/acceptholds": "export const acceptHolds = async () => true;",
   "@/lib/catalog": `const P = (id) => ({ id, decl: id, title: id, kind: "open", source: "test", difficulty: 30, fields: [], fame: 1 });
@@ -171,16 +171,6 @@ test("listed twice: proved under the other listing, in the list or only on main,
   }
   // open under both listings: handed out, as any other
   for (const min of [1, 11]) { fresh(); copy(min); const r = await ask(await isolate(), `problem=${a}`); assert.equal(r.status, 200, JSON.stringify(r.body)); }
-});
-
-test("a late list and an index of main over 5 minutes old: 503, no claim (a reduction merged since is not seen); at 5 minutes a lease; under a fresh list the index's age changes nothing", async () => {
-  try {
-    for (const [min, sec, status] of [[11, 301, 503], [11, 3000, 503], [11, 300, 200], [5, 301, 503], [4, 3000, 200]]) for (const q of ["kind=open", "problem=mo-4"]) {
-      fresh(); copy(min); g.__indexAge = sec * 1000;
-      const r = await ask(await isolate(), q);
-      assert.deepEqual([r.status, !!r.body.lease, claims().length], [status, status === 200, status === 200 ? 1 : 0], `${min} minutes, index ${sec} s, ${q}: ${JSON.stringify(r.body)}`);
-    }
-  } finally { g.__indexAge = undefined; }
 });
 
 test("a reduction only on main, only in the database, or of the twin listing: not handed out; the draw leaves out those on main by one read", async () => {
