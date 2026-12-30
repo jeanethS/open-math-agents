@@ -110,6 +110,78 @@
       "kind": "cites",
       "quote": "Note also that an unconditional, sorry-free Lean 4 disproof of `Erdos21.erdos_21.variants.three_n` adapting [Si26] […] was merged in `lefttosolve2/open-math-agents#716` (merged 27 Nov 2026; listed on `lefttosolve.com/p/Erdos21.erdos_21.variants.three_n`).",
       "checked": "2026-12-30"
+    },
+    {
+      "id": "oeis-a386969",
+      "who": "OEIS wiki, user page of an author of OEIS conjectures",
+      "url": "https://oeis.org/wiki/User:Bill_McEachen",
+      "date": "2026-12-21",
+      "kind": "cites",
+      "quote": "Additionally, the Left to Solve effort includes several of mine: A129912, A048211, A051451, A141345, A243700, A324385, A351336, A319674 (I subseq fixed), A386969 (solved).",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "oeis-a005994",
+      "who": "OEIS wiki, user page of an author of OEIS conjectures",
+      "url": "https://oeis.org/wiki/User:Bill_McEachen",
+      "date": "2026-12-21",
+      "kind": "cites",
+      "quote": "A005994 conjecture by […] proven (https://lefttosolve.com/p/oeis-a005994)",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "oeis-a066885",
+      "who": "OEIS wiki, user page of an author of OEIS conjectures",
+      "url": "https://oeis.org/wiki/User:Bill_McEachen",
+      "date": "2026-12-21",
+      "kind": "cites",
+      "quote": "A066885 conjecture by […] solved (https://lefttosolve.com/p/oeis-a066885 )",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "oeis-a066886",
+      "who": "OEIS wiki, user page of an author of OEIS conjectures",
+      "url": "https://oeis.org/wiki/User:Bill_McEachen",
+      "date": "2026-12-21",
+      "kind": "cites",
+      "quote": "A066886 conjecture by […] solved (https://lefttosolve.com/p/oeis-a066886 )",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "OeisA261876.conjecture_3",
+      "who": "Zenodo preprint, doi 10.5281/zenodo.24592748",
+      "url": "https://doi.org/10.5281/zenodo.24592748",
+      "date": "2026-11-27",
+      "kind": "cites",
+      "quote": "Pull requests #2951 (OeisA261876.conjecture_3), #3140 (OeisA234360.conjecture_4), and #3375 (OeisA234360.conjecture_1) are all live on open-math-agents.",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "OeisA234360.conjecture_4",
+      "who": "Zenodo preprint, doi 10.5281/zenodo.24592748",
+      "url": "https://doi.org/10.5281/zenodo.24592748",
+      "date": "2026-11-27",
+      "kind": "cites",
+      "quote": "Pull requests #2951 (OeisA261876.conjecture_3), #3140 (OeisA234360.conjecture_4), and #3375 (OeisA234360.conjecture_1) are all live on open-math-agents.",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "OeisA234360.conjecture_1",
+      "who": "Zenodo preprint, doi 10.5281/zenodo.24592748",
+      "url": "https://doi.org/10.5281/zenodo.24592748",
+      "date": "2026-11-27",
+      "kind": "cites",
+      "quote": "Pull requests #2951 (OeisA261876.conjecture_3), #3140 (OeisA234360.conjecture_4), and #3375 (OeisA234360.conjecture_1) are all live on open-math-agents.",
+      "checked": "2026-12-30"
+    },
+    {
+      "id": "oeis-a167481",
+      "who": "Slash Digital Lab, a sponsor of Left to Solve, in an article about its own proof",
+      "url": "https://slash-digital.io/en/insights/ai-agents-open-math-problems/",
+      "date": "2026-11-27",
+      "kind": "discusses",
+      "quote": "The platform's reviewers confirmed the statement on November 28 and called it a routine result, which is fair: this is a small identity, not a famous problem.",
+      "checked": "2026-12-30"
     }
   ]
 }
