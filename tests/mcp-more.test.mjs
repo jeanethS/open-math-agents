@@ -367,7 +367,7 @@ test("the proof, its shares, its brief", async () => {
 
 test("prior work, similar problems, statement, fields, prizes", async () => {
   const p = await good("lts_prior_work", { id: "erdos-1" });
-  assert.ok(p.look_here.some((l) => l.includes("https://www.erdosproblems.com/1")));
+  assert.ok(p.look_here.some((l) => l.split(/\s+/).some((w) => w === "https://www.erdosproblems.com/1")));
   assert.equal(p.reported_solved_elsewhere, false);
   more.reports = { "erdos-1": { url: "https://example.org/paper", at: "2026-12-20T00:00:00Z" } };
   assert.equal((await good("lts_prior_work", { id: "erdos-1" })).reported_solved_elsewhere.link, "https://example.org/paper");
