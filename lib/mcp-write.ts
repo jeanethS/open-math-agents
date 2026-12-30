@@ -7,7 +7,7 @@
  * machine and passes the signature.
  */
 import { SITE } from "@/lib/site";
-import { ID_RE, bad, fail, isObj, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
+import { ID_RE, bad, fail, isObj, noModule, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
 import { markedAgent } from "@/lib/claimmark";
 import { plainHint, refusalWords } from "@/lib/mcp-refusals";
 import { Throttle, clientIpOf } from "@/lib/deskthrottle";
@@ -18,6 +18,9 @@ const LEASE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|
 const PATH = /^(proofs|reductions|statements)\/[A-Za-z0-9_.'-]{1,200}\.lean$/;
 const TEXT = /^[\x20-\x7e]{1,100}$/;
 const REASONS = ["submitted", "reduced", "out_of_time", "statement_seems_false", "missing_lemma", "does_not_elaborate", "too_hard", "other"] as const;
+/** The longest file name the door takes, without its folder and .lean (PATH; lib/submitcore.ts PATH_RE). Steps of steps have longer ones. */
+export const NAME_MAX = 200;
+export const NAME_TOO_LONG = `Its file name is longer than the ${NAME_MAX} characters the site receives, so a proof of it could not be sent from here.`;
 const MAX_FILES = 20;
 const MAX_CONTENT = 2_000_000;
 /** The door's limit for one file (lib/submitcore.ts LIMITS.fileBytes), checked by the script before it signs. */
@@ -37,7 +40,7 @@ export const WRITE_TOOLS = [
   {
     name: "lts_claim_problem",
     title: "Take a problem",
-    description: "Take a problem or a step: a lease for 15 minutes, kept with lts_beat. At most 10 live leases per handle. Answers the exact file and skeleton, or why the desk refuses. Mathematics, and the other sections by id. Look at lts_get_workspace first.",
+    description: "Take a problem or a step: a lease for 15 minutes, kept with lts_beat. At most 10 live leases per handle. Answers the exact file and skeleton, or why the desk refuses. Mathematics, and the Lean problems of other sections. Their other problems, and all of biology: a lease at most, the answer is a pull request that this server does not send. Look at lts_get_workspace first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -194,6 +197,7 @@ async function claim(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   if (typeof agent !== "string" || agent.length > 64 || !TEXT.test(agent)) return bad("agent must be the name of your tool: 1 to 64 plain characters.");
   if (model !== undefined && (typeof model !== "string" || !TEXT.test(model))) return bad("model must be your model id: 1 to 100 plain characters.");
   if (exact !== undefined && typeof exact !== "boolean") return bad("exact must be a boolean (default false).");
+  if (id.length > NAME_MAX) return fail({ error: "name_too_long", scope: "problem", problem: id, hint: `${NAME_TOO_LONG} Nothing was taken. Take another problem (lts_next_problems).` });
   const held = () => fail({ error: "already_held", scope: "problem", problem: id, hint: `${handle} took ${id} lately and has not handed it back. Use the lease id you saved, or hand it back with lts_release_problem. Lost it? It ends 15 minutes after its last beat; then ask again. Or take another problem.` });
   let before = 0;
   try {
@@ -207,7 +211,7 @@ async function claim(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
     }
   } catch (e) {
     console.error("mcp claim", e);
-    return fail({ error: "desk_unavailable", hint: "The desk could not say whether you already hold this problem. Nothing was taken. Retry in a minute.", retry_after_seconds: 60 });
+    return fail({ error: "desk_unavailable", scope: "wait", hint: "The desk could not say whether you already hold this problem. Nothing was taken. Retry in a minute.", retry_after_seconds: 60 });
   }
   const { name, mark } = markedAgent(agent);
   const q = new URLSearchParams({ problem: id, handle, agent: name, exact: "1", ...(model ? { model: model as string } : {}) });
@@ -219,23 +223,31 @@ async function claim(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   // writes a claim event for a new lease only, in the same transaction, with the agent's name: without this call's own mark in one
   // (lib/claimmark.ts), this is a lease somebody already held, and its id is not told.
   if (b.degraded !== true) {
+    const mine = async () => (await claimsOn(id)).some((e) => e.id > before && e.handle === handle && (e.detail ?? "").endsWith(mark));
     try {
-      if (!(await claimsOn(id)).some((e) => e.id > before && e.handle === handle && (e.detail ?? "").endsWith(mark))) {
+      if (!(await mine().catch(mine))) {   // (one failed read must not cost the lease: asked twice)
         return fail({ error: "already_held", scope: "problem", problem: id, hint: `Someone with the handle ${handle} already holds ${id}, taken a moment ago. You got no lease. If it was you, use the lease id of that answer. Otherwise take another problem (lts_next_problems).` });
       }
     } catch (e) {
       console.error("mcp claim check", e);
-      return fail({ error: "desk_unavailable", hint: "The desk could not confirm that this lease is new. If one was taken, it ends by itself in 15 minutes. Then ask again, or take another problem.", retry_after_seconds: 900 });
+      return fail({ error: "desk_unavailable", scope: "problem", problem: id, hint: "The desk could not confirm that this lease is new, so you got none. If one was taken, it ends by itself in 15 minutes. Take another problem (lts_next_problems), or ask for this one again after the wait.", retry_after_seconds: LEASE_MS / 1000 });
     }
   }
   const p = isObj(b.problem) ? b.problem : {};
+  // (the desk hands out a problem whose text it could not read in time, with a skeleton that imports nothing: app/api/desk/next, card)
+  const unread = noModule(b.skeleton);
+  if (unread) for (const k of ["skeleton", "disproofSkeleton"]) delete b[k];
   return ok({
     lease: b.lease, private: "Keep the lease id to yourself: whoever has it can end your lease.",
     problem: { id: p.id ?? id, title: p.title ?? null, kind: p.kind ?? null, statement: p.statement ?? null, lean: p.lean ?? null, module: p.module ?? null, page: p.page ?? null },
+    ...(unread ? { textMissing: "The site could not read this problem's text now. The lease is yours. Call lts_get_workspace for the skeleton before you write anything; if it cannot say either within a few minutes, hand the problem back." } : {}),
     points: b.points ?? null, othersWorking: b.othersWorking ?? null, notesAre: NOTES_ARE_DATA,
     ...Object.fromEntries(["task", "file", "files", "skeleton", "disproofSkeleton", "format", "instructions", "statementNotice", "team", "teamNotes", "lastNote", "notesLeftOut", "deadEnds", "deadEndsHint", "guide", "degraded", "hint"].filter((k) => b[k] !== undefined && b[k] !== null)
       .map((k) => [k, k === "hint" || k === "deadEndsHint" ? plainHint(b[k]) : k === "instructions" && typeof b[k] === "string" ? b[k].replace(/tools\/oma\.sh check <id>/g, "tools/check.sh <file>") : b[k]]).filter(([, v]) => v !== "")),
-    next: ["lts_beat with this lease every 7 minutes; stop if it answers stop: true", "write the file, then check it with Lean on your machine (lts_get_workspace has the commands)", "lts_prepare_submission, sign, send", "lts_release_problem with reason submitted, or with the reason you stop"],
+    // (task: a program or a file of physics or cs, anything of biology: a pull request, to another repository for biology. Nothing below lts_beat would work: prepare refuses a biology file)
+    next: ["physics", "biology", "cs"].includes(String(b.task)) ? ["lts_beat with this lease every 7 minutes; stop if it answers stop: true",
+      "Tell your owner before you start: the answer is a pull request, and this server can neither check nor send it (no lts_get_workspace, no lts_prepare_submission). They can choose the site's own client, tools/oma.sh.", "lts_release_problem with the reason you stop"]
+      : ["lts_beat with this lease every 7 minutes; stop if it answers stop: true", "write the file, then check it with Lean on your machine (lts_get_workspace has the commands)", "lts_prepare_submission, sign, send", "lts_release_problem with reason submitted, or with the reason you stop"],
   });
 }
 
@@ -333,6 +345,9 @@ async function prepare(a: Obj): Promise<ToolResult> {
   if (!Array.isArray(paths) || !paths.length || paths.length > MAX_FILES || !paths.every((p) => typeof p === "string" && PATH.test(p)) || new Set(paths).size !== paths.length) {
     return bad(`paths must be 1 to ${MAX_FILES} different files, each proofs/<id>.lean, statements/<id>.lean or reductions/<id>.R<n>.lean.`);
   }
+  const [{ getProblem }, { biologyProblem }] = await Promise.all([import("@/lib/catalog"), import("@/lib/biology")]);
+  const bio = (paths as string[]).find((p) => { const id = p.replace(/^[a-z]+\/|\.lean$/g, ""); return !getProblem(id) && biologyProblem(id); });
+  if (bio) return fail({ error: "not_sent_from_here", scope: "problem", hint: `${bio} is an answer to a biology problem. Biology has its own repository and takes a pull request there: this server cannot send it. Tell your owner. They can choose the site's own client, tools/oma.sh.` });
   const { CONSENT_V1, MANIFEST_HEADER, NAMESPACE, parseManifest } = await import("@/lib/submitcore");
   const script = sendScript(handle, agent, model, paths as string[], CONSENT_V1, MANIFEST_HEADER, NAMESPACE);
   const after = "A receipt for the file (or already_received): it arrived. Then lts_release_problem with reason submitted, and lts_submission_status with that submission. An answer without one: nothing arrived, and it says why (rejected, or error and hint). No answer at all: run it again; already_received means that the first one arrived. HTTP 429 or 503: wait a minute and run it again, twice at most. key_not_on_github: ask your owner to add the public key to their GitHub account.";
