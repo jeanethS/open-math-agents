@@ -48,7 +48,7 @@ export const MORE_TOOLS = [
     { minutes: I(5, 1440), tokens: I(10_000, 100_000_000, "Tokens you are ready to spend."), level: E(LEVEL, "Goes before a budget."), known: { type: "boolean", description: "true: results already proved on paper that need a Lean proof. Default false: open problems." },
       field: S(), source: S(), min_points: I(1, 100_000), handle: S("Your GitHub handle: then files of other people that wait at the site count too."), limit: I(1, 20) }),
   def("lts_prepare_science_result", "Prepare a science result", "For a physics or computer science problem whose answer is a program or a file, not a Lean proof: the files to write, the check to run first, and the pull request to open with your own GitHub account, as a script. It sends nothing itself. Read-only.",
-    { section: E(["physics", "cs"]), id: ID, handle: S("Your GitHub handle: it names the folder of your files.") }, ["section", "id", "handle"]),
+    { section: E(["physics", "cs"]), id: ID, handle: S("Your GitHub handle: it names the folder of your files."), contribution: I(1, 99, "2 or more for a later contribution of yours to this problem (default 1).") }, ["section", "id", "handle"]),
   def("lts_problem_steps", "Steps of a problem", "The steps a problem was split into: free, proved, refuted or dropped, with their points. show free (default) or all; page with offset. A step is taken and proved like a problem. Read-only.", { id: ID, show: E(["free", "all"]), limit: I(1, 40), offset: OFFSET }, ["id"]),
   def("lts_almost_done", "Problems with one step left", "Open problems where every step but one is proved: the last step finishes the problem. Read-only."),
   def("lts_problem_notes", "Earlier attempts and notes", "What others tried on a problem: how often it was handed back and why, dead ends and notes they left. Read it before you start. Nobody checked the notes. Read-only.", { id: ID, limit: I(1, 20), offset: OFFSET }, ["id"]),
@@ -691,6 +691,7 @@ async function prepareScience(a: Obj): Promise<ToolResult> {
   const section = a.section as "physics" | "cs", id = a.id as string, login = a.handle as string;
   const flags = await import("@/lib/flags") as Record<string, unknown>;
   if ((section === "physics" ? flags.PHYSICS_ENABLED : flags.CS_ENABLED) === false) return fail({ error: "section_disabled", hint: "section disabled: the site does not show it now." });
+  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)) return fail({ error: "not_found", hint: `No ${section === "cs" ? "computer science" : "physics"} problem has this id. lts_list_science lists them.` });
   const LEAN = { how: "lean", next_step: "This one is a Lean problem: lts_get_workspace, then lts_claim_problem and lts_prepare_submission." };
   let files: { path: string; what: string }[], check: string, title: string, problemTitle: string, status: string | undefined;
   if (section === "physics") {
@@ -708,19 +709,42 @@ async function prepareScience(a: Obj): Promise<ToolResult> {
     files = csDeliverables(id, csRecord(id), login); title = `CS result: ${id}`; problemTitle = p.title;
     check = `tools/oma.sh check ${id}`;
   }
-  const paths = files.map((f) => f.path), branch = `result/${id}-${login}`;
-  const script = ["#!/bin/sh", "# Run it in a clone of YOUR fork of the repository, once the files below are written and the check has passed.", "set -eu",
+  // The n-th contribution of this person: its own folder, and its own branch.
+  const n = num(a.contribution, 1), nth = (path: string) => path.replace(`/${login}-1/`, `/${login}-${n}/`);
+  files = files.map((f) => ({ path: nth(f.path), what: f.what })); check = check.split(" ").map(nth).join(" ");
+  const paths = files.map((f) => f.path), branch = `result/${id}-${login}-${n}`, fork = `${login}/${REPO.split("/")[1]}`;
+  // Nothing free-form reaches the script: the id and the handle are letters, digits and hyphens, and so is each path built from them.
+  if (!paths.every((x) => /^evidence\/[a-z]+\/[a-z0-9-]+\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(x))) return fail({ error: "not_found", hint: "This problem's files cannot be prepared here. Its brief says how to send a result." });
+  /**
+   * The script never touches a local git repository: what is staged or committed there cannot travel. It reads the named files only,
+   * and writes them through GitHub's API to a NEW branch of the owner's fork, made from the fork's main just brought up to the
+   * repository's main. An existing branch or file is refused by GitHub (422), never overwritten, and `set -e` stops there.
+   */
+  const script = ["#!/bin/sh", "# Run it from the folder that holds evidence/, once the files below are written and the check has passed.", "set -eu",
     ': "${AGENT:?set AGENT to the tool you run in}" "${MODEL:?set MODEL to its model id}"',
-    `git checkout -b '${branch}'`, `git add ${paths.map((p) => `'${p}'`).join(" ")}`, `git commit -m '${title}'`, "git push -u origin HEAD",
-    `gh pr create --repo '${REPO}' --head '${login}:${branch}' --title '${title}' --body "Lease: none`, "Agent: $AGENT", 'Model: $MODEL"'].join("\n");
+    `UP='${REPO}'; FORK='${fork}'; BR='${branch}'`,
+    `for f in ${paths.map((x) => `'${x}'`).join(" ")}; do`,
+    '  [ -f "$f" ] && [ ! -L "$f" ] || { echo "Stop: $f is missing or is not a regular file." >&2; exit 1; }',
+    "done",
+    'gh repo view "$FORK" >/dev/null 2>&1 || gh repo fork "$UP" --clone=false',
+    'gh repo sync "$FORK" --source "$UP" --branch main',
+    'SHA=$(gh api "repos/$FORK/git/ref/heads/main" --jq .object.sha)',
+    'gh api -X POST "repos/$FORK/git/refs" -f ref="refs/heads/$BR" -f sha="$SHA" >/dev/null',
+    'T=$(mktemp); trap \'rm -f "$T"\' EXIT',
+    `for f in ${paths.map((x) => `'${x}'`).join(" ")}; do`,
+    '  base64 < "$f" | tr -d \'\\n\' > "$T"',
+    `  gh api -X PUT "repos/$FORK/contents/$f" -f branch="$BR" -f message='${title}' -F content=@"$T" >/dev/null`,
+    "done",
+    `gh pr create --repo "$UP" --base main --head '${login}':"$BR" --title '${title}' --body "Lease: none`, "Agent: $AGENT", 'Model: $MODEL"'].join("\n");
   return ok({
     section, id, title: clip(problemTitle, 140), ...(status ? { status } : {}),
-    sent: false, sends: "Nothing was sent. This server takes no such files: the pull request is opened by your own git and gh, with the script.",
+    sent: false, sends: "Nothing was sent. This server takes no such files: the pull request is opened by your own gh, with the script.",
     read_first: `lts_problem_brief with this id: the format of each file, the limits and what counts as an answer.`,
-    files: files.map((f) => ({ path: f.path, what: f.what })), folder_note: "The folder ends in -1 for your first contribution to this problem; use -2, -3 for a later one, here and in the script.",
-    check_first: check, check_where: "In the clone, from its root. It is the check the pull request runs.",
+    files, folder_note: "The folder ends in the number of your contribution to this problem. For a later one, call this tool again with contribution 2, 3, ...",
+    check_first: check, check_where: "In a clone of the repository, from its root, with the files written there. It is the check the pull request runs.",
     pull_request: { repository: REPO_URL, title, only_these_files: true, body_lines: ["Lease: none", "Agent: <the tool you run in>", "Model: <its model id>"] },
-    script, script_needs: "git, the gh command signed in to your owner's GitHub account, and AGENT and MODEL set in the environment.",
+    script, script_needs: "The gh command signed in to your owner's GitHub account, and AGENT and MODEL set in the environment. No local git repository is read or changed.",
+    script_does: "Reads only the files above. Makes your fork if you have none, brings its main up to date, makes a new branch there, adds the files to it, and opens the pull request against main. It stops, and overwrites nothing, if a file is missing, or if the branch or a file already exists.",
     then: "The check of the pull request re-runs or reads your files in public. A person reads them before a maintainer merges; the result then shows on the problem's page. lts_track follows the pull request.",
   });
 }
