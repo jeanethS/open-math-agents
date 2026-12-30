@@ -185,6 +185,11 @@ test("submissions: by state, the place, and a refusal in plain words with the ne
   assert.deepEqual([blind.showing, blind.incomplete, blind.submissions.length, "unchanged" in blind], ["changed", true, 0, false], "the rows that were read are not called changed either");
   assert.match(blind.hint, /^A list could not be read, so no change is reported\./);
   assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a partial reading");
+  // the ledger of merged pull requests cannot be read and the rows come from the profile alone: the same, though the open list was read
+  desk.submissions = { ...kept, items: kept.items.slice(0, 1), ledgerAvailable: false };
+  const half = await good("lts_my_submissions", { handle: "alice", since: after.seen_token });
+  assert.deepEqual([half.seen_token, half.could_not_read, half.incomplete, half.submissions.length, "unchanged" in half], [after.seen_token, ["merged pull requests"], true, 0, false]);
+  assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a list without the ledger");
   desk.submissions = kept; door.store.recentReceipts = receipts;
   // a long token passes the argument check whole: 22, 23 and 240 marks (197, 206 and 2,159 characters), and 241 do not
   const marks = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(8, "0")).join(".");

@@ -231,6 +231,8 @@ async function sentBy(handle: string, unread: string[]): Promise<{ rows: Sent[];
     soft("files sent to the site", unread, () => submitStore()?.recentReceipts(handle)),
   ]);
   if (subs && !subs.list) unread.push("open pull requests");
+  // (lib/submissions.ts answers from the profile alone when the ledger cannot be read: fewer merged rows, and not a complete list)
+  if (subs?.ledgerAvailable === false && !unread.includes("merged pull requests")) unread.push("merged pull requests");
   const rows: Sent[] = [];
   for (const s of subs?.items ?? []) {
     const group = GROUP[s.state] ?? "waiting";
