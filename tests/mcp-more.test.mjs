@@ -182,8 +182,18 @@ test("submissions: by state, the place, and a refusal in plain words with the ne
   desk.submissions = { list: null, items: [] };
   const blind = await good("lts_my_submissions", { handle: "alice", since: after.seen_token });
   assert.deepEqual([blind.seen_token, blind.could_not_read], [after.seen_token, ["open pull requests"]]);
+  assert.deepEqual([blind.showing, blind.incomplete, blind.submissions.length, "unchanged" in blind], ["changed", true, 0, false], "the rows that were read are not called changed either");
+  assert.match(blind.hint, /^A list could not be read, so no change is reported\./);
   assert.equal("seen_token" in (await good("lts_my_submissions", { handle: "alice" })), false, "no token from a partial reading");
   desk.submissions = kept; door.store.recentReceipts = receipts;
+  // a long token passes the argument check whole: 22, 23 and 240 marks (197, 206 and 2,159 characters), and 241 do not
+  const marks = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(8, "0")).join(".");
+  for (const n of [22, 23, 240]) {
+    const long = await good("lts_my_submissions", { handle: "alice", since: marks(n) });
+    assert.deepEqual([long.showing, long.submissions.length], ["changed", 5], `${n} marks`);
+  }
+  assert.equal(marks(240).length, 2159);
+  assert.equal((await bad("lts_my_submissions", { handle: "alice", since: marks(241) }, "invalid_arguments")).error, "invalid_arguments");
   for (const since of ["", "x", "0123456", "01234567.", "0123456g", `${"01234567.".repeat(240)}01234567`]) assert.equal((await bad("lts_my_submissions", { handle: "alice", since }, "invalid_arguments")).error, "invalid_arguments", since);
   // one list down: what is there is shown, and the other is named
   desk.submissions = { list: null, items: [] };
