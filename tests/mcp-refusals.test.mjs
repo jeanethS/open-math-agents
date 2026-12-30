@@ -216,6 +216,16 @@ test("one lease is told to one caller: two claims at once with the same handle, 
   } finally { desk.claim = claim; desk.leases.length = desk.events.length = 0; }
 });
 
+test("/api/problems: a normal answer is shared for its five minutes, not formalized yet or not; one without its text is not", async () => {
+  const { GET } = await import("../app/api/problems/[id]/route.ts");
+  const shared = async (id) => { desk.kept = {}; await GET(new Request(`https://x.invalid/api/problems/${id}`), { params: Promise.resolve({ id }) }); return Object.values(desk.kept); };
+  try {
+    for (const id of ["mo-draft", "oeis-a000005"]) assert.deepEqual(await shared(id), [true], id);
+    desk.textDown = true;
+    for (const id of ["mo-draft", "oeis-a000005"]) assert.deepEqual(await shared(id), [false], id);
+  } finally { desk.textDown = false; }
+});
+
 test("the mark of a claim fits the desk's 64 characters and is never shown", async () => {
   const { markedAgent, plainAgent } = await import("../lib/claimmark.ts");
   for (const a of ["claude-code", "x".repeat(64)]) {

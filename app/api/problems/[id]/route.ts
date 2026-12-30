@@ -33,10 +33,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   let body: Record<string, unknown> | null;
   try {
     // An answer whose steps or proofs could not be read says so (stepsTotal null, unread) and is not shared for the five minutes;
-    // nor one made without the problem's text (its database did not answer: a skeleton that imports nothing).
+    // nor one made without the problem's text (its database did not answer). Not formalized yet: no module, so its skeleton always imports nothing.
     ({ value: body } = await cachedIfOk(`problem?${id}&${handle ?? ""}&${n}&${after}`, 300, async () => {
       const value = await build(id, handle, n, after);
-      return { value, ok: value?.stepsTotal !== null && !value?.unread && !noModule(value?.skeleton) };
+      return { value, ok: value?.stepsTotal !== null && !value?.unread && !(value?.kind === "unformalized" ? !value.statement && !value.ref : noModule(value?.skeleton)) };
     }));
   } catch (e) {
     console.error("api/problems/[id]", id, e);

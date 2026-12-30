@@ -106,7 +106,7 @@ const STUBS = {
   "@/lib/sitewait": "export const siteWait = async () => null, siteWaitOn = () => false;",
   "@/lib/submissions": `${D} export const getPrList = async () => (D.prListDown ? null : { at: new Date().toISOString(), prs: [] }), submissionsOf = async () => ({ ...D.submissions, ledgerAvailable: true, now: null }), submissionMeaning = () => "";`,
   "@/lib/pendingprs": `export const getPending = async () => new Map(), pendingCapped = () => new Set(), pendingError = (id) => ({ error: "proof_pending", id }), pendingStale = () => new Map();`,
-  "@/lib/edgecache": `export const cachedJSON = async (key, ttl, f) => f(), cachedIfOk = async (key, ttl, f) => f(), inBackground = (p) => { p?.catch?.(() => {}); };`,
+  "@/lib/edgecache": `${D} export const cachedJSON = async (key, ttl, f) => f(), cachedIfOk = async (key, ttl, f) => { const r = await f(); (D.kept ??= {})[key] = r.ok; return r; }, inBackground = (p) => { p?.catch?.(() => {}); };`,
   "@/lib/acceptholds": "export const acceptHolds = async () => false;",
   "@/lib/biology-openprs": "export const getOpenPrs = async () => new Map();",
   "@/lib/biology-challenges": "export const biologyChallenges = () => [], biologyChallenge = () => null, challengeRefusal = () => null;",

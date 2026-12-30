@@ -98,7 +98,7 @@ export function loopText(w: Wish, one = false): string {
     "You may still show me problems with lts_next_problems, lts_find_problems and lts_get_problem if I ask.",
   ].join("\n");
   // A time of day names no day: read late, or on the far side of midnight, it would be taken for the wrong one.
-  const clock = one || (w.max && !w.stopAt) || /^\d+[mh]$/.test(w.stopAt ?? "") ? "" : w.stopAt?.includes("T") ? " If that time is already past, ask me."
+  const clock = one || /^\d+[mh]$/.test(w.stopAt ?? "") ? "" : w.stopAt?.includes("T") ? " If that time is already past, ask me."
     : " A time without a date is the next one my clock shows, after midnight too. If it is more than 12 hours away, it may be past: ask me.";
   const limits = [
     ...(one ? ["after this one problem"] : w.max ? [`after ${w.max} problem${w.max === 1 ? "" : "s"}, handed back ones included`] : []),
