@@ -463,7 +463,7 @@ cat > "$fx/repo/tools/site_batch.sh" <<EOF
 n=\$(( \$(cat "$fx/calls" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$fx/calls"
 ev() { echo "\$1 \$n" >> "$fx/events"; }
 v() { [[ -v \$1 ]] && echo "\${!1:-none}" || echo unset; }
-ev start; echo "\$n \${BC} \$(v SITE_LAND_AFTER) \$(v SITE_CHECKED_FILE) \$(v SITE_LANDED_FILE) \$(v BATCH_MAIN_REF) \$(v SITE_OUTBOX_LIVE_FILE)" >> "$fx/given"
+ev start; echo "\$n \${BC} \$(v SITE_LAND_AFTER) \$(v SITE_CHECKED_FILE) \$(v SITE_LANDED_FILE) \$(v BATCH_MAIN_REF) \$(v SITE_OUTBOX_LIVE_FILE)" >> "$fx/given"; echo "\$(v SITE_LOCAL_LOCK)" >> "$fx/locks"
 [[ -z \${SITE_OUTBOX_LIVE_FILE:-} ]] || echo "c\$n" > "\$SITE_OUTBOX_LIVE_FILE"
 fail=\$(sed -n "\${n}p" "$fx/omode" 2>/dev/null)
 sleep "\${STUB_CHECK:-1}"
@@ -503,12 +503,17 @@ fifo || fail "overlap: the landings out of claim order: $(evs)"
 [[ -z $(at "start 3") ]] || before "end 1" "start 3" || fail "overlap: a third claim started while the first still ran: $(evs)"
 # slots by turn (work directory, main's ref), markers by the claim's number, the live-claim file
 [[ $(given 1) == "1 $fx/bc.site.0 none $fx/bc.ov/1.checked $fx/bc.ov/1.landed refs/batch/main-s0 $fx/bc.ov/live/1" ]] || fail "overlap: claim 1: $(given 1)"
+# (SITE_AX_CHECKED_EARLY: the lock of the claims' checks on the runner, the same for each; off: none)
+[[ $(sort -u "$fx/locks") == unset ]] || fail "overlap: a lock without SITE_AX_CHECKED_EARLY: $(sort -u "$fx/locks")"
 [[ $(given 2) == "2 $fx/bc.site.1 $fx/bc.ov/1.landed $fx/bc.ov/2.checked $fx/bc.ov/2.landed refs/batch/main-s1 $fx/bc.ov/live/2" ]] || fail "overlap: claim 2: $(given 2)"
 [[ $(given 3) == "3 $fx/bc.site.0 $fx/bc.ov/2.landed "* ]] || fail "overlap: claim 3: $(given 3)"
 [[ -z $(ls "$fx/bc.ov/live") ]] || fail "overlap: live-claim files left: $(ls "$fx/bc.ov/live")"
 grep -q "site lane: $(calls) claims, $(( 2 * $(calls) )) files landed" "$fx/err" || fail "overlap: the lane's summary: $(tail -1 "$fx/err")"
 [[ $(grep -c '^end ' "$fx/events") == "$(calls)" ]] || fail "overlap: a claim still running when the lane ended: $(evs)"
 [[ $(why) == time ]] || fail "overlap: why the lane stopped: $(why)"
+rm -f "$fx/events" "$fx/locks" "$fx/calls" "$fx/given"
+lane env SITE_AX_CHECKED_EARLY=1 SITE_LANE_OVERLAP=1 SITE_LANE_OVERLAP_POLL=1 SITE_LANE_SECONDS=5 STUB_CHECK=1 STUB_LAND=1
+(( RC == 0 && $(calls) >= 2 )) && [[ $(sort -u "$fx/locks") == "$fx/bc.ov/local.lock" ]] || fail "overlap, SITE_AX_CHECKED_EARLY=1: exit $RC, locks: $(sort -u "$fx/locks")"
 # A lands and is reaped while B, checked, has not looked at A's marker yet (STUB_GAP); C then starts in A's slot.
 # r1 named the markers by slot, so C's start removed A's marker under B: B and C waited for each other. Now B lands
 # after A, C after B, none stuck.

@@ -2012,6 +2012,10 @@ land_hold_until() {
 # the end); the landing at the end waits for it, renewing the lease as always, within its own bounds (the run's
 # deadline, SITE_LAND_WAIT_MAX counted from the end of the checks, a lapsed lease): one reached, the push loop below
 # stops exactly as it does for it (accepted files not on main go back keeping their place, no keep). Unset: as before.
+# SITE_LOCAL_LOCK (tools/site_lane.sh, with SITE_AX_CHECKED_EARLY=1 only; unset: as before, no lock): the lane's two
+# claims share one checkout and one runner's memory, and the next claim may then start before this one's checks here
+# (tools/site_batch_remote.sh r_server_done), so the checks here of one claim at a time hold that file's lock
+# (local_turn, local_turn_end); the kernel frees it when the claim dies.
 OVL_AFTER=""; [[ -z $SPLIT && -n ${SITE_LAND_AFTER:-} ]] && OVL_AFTER=$SITE_LAND_AFTER
 prev_landing() { [[ -n $OVL_AFTER && ! -e $OVL_AFTER ]]; }
 ovl_mark() { [[ -z $SPLIT && -n ${1:-} ]] || return 0; : > "$1" 2> /dev/null || log "the lane's marker $1 could not be written"; }
@@ -2058,6 +2062,39 @@ land_first() {
     defer_dependents
   fi
 }
+# local_turn: 0 when this claim may check here (SITE_LOCAL_LOCK above: held until local_turn_end). The lane's other claim
+# checks: waited for while a check here can still end before the run's deadline (SITE_CHECK_MAX and 60 s kept, as
+# land_first); then, or when the lease lapses, 1: nothing is checked here, and the files left undecided go back keeping
+# their place, their dependents with them. Never checked without the lock: a verdict read on the other's tip is no verdict
+LOCAL_FD=""
+local_turn() {
+  local k todo=0 t0 said=0
+  [[ -z $SPLIT && -n ${SITE_LOCAL_LOCK:-} ]] || return 0
+  for (( k = 0; k < N; k++ )); do [[ -z ${VERDICT[$k]} && -z ${WAIT[$k]:-} ]] && todo=$(( todo + 1 )); done
+  (( todo > 0 )) || return 0
+  t0=$(date +%s)
+  if { exec {LOCAL_FD}>> "$SITE_LOCAL_LOCK"; } 2> /dev/null; then
+    while (( ! lapsed )); do
+      if flock -n "$LOCAL_FD"; then
+        (( ! said )) || log "the lane's other claim ended its checks here: this claim's turn after $(( $(date +%s) - t0 ))s"
+        return 0
+      fi
+      time_left $(( check_max + 60 )) || break
+      (( said )) || { said=1; log "the lane's other claim checks on this runner: this claim's $todo files wait for their turn"; }
+      sleep "${SITE_LAND_AFTER_POLL:-5}"
+    done
+    exec {LOCAL_FD}>&-
+  fi
+  LOCAL_FD=""
+  log "no turn to check on this runner ($(( $(date +%s) - t0 ))s waited): the $todo files to be checked here go back"
+  for (( k = 0; k < N; k++ )); do
+    [[ -z ${VERDICT[$k]} && -z ${WAIT[$k]:-} ]] || continue
+    keep_place "$k" "the lane's other claim was still checking on the runner: tried again"; own_local "$k" && NEEDLOC[$k]=1
+  done
+  defer_dependents
+  return 1
+}
+local_turn_end() { [[ -n $LOCAL_FD ]] || return 0; flock -u "$LOCAL_FD" 2> /dev/null; exec {LOCAL_FD}>&-; LOCAL_FD=""; }
 # (the measure asked for: how long before the checks here ended those files landed)
 land_first_said() { (( LF_AT > 0 )) || return 0; log "land first: $LF_N files landed $(( ($(date +%s) - LF_AT) / 60 )) min before the checks here ended"; }
 LAND_FINAL=0; WAVE_SKIPPED=0   # (WAVE_SKIPPED: the last wave landed nothing for that, tools/site_batch_remote.sh)
@@ -5127,11 +5164,13 @@ if [[ $SPLIT == claim ]]; then split_claim; fi
 if [[ $SPLIT == work ]]; then SPLIT_T0=$(date +%s); R_PART_MAX=$SPLIT_PART_MAX; [[ -n $SPLIT_NOTIME ]] || { remote_checks; run_phases; }; split_result; exit 0; fi
 if [[ $SPLIT == land ]]; then split_out "work=${SPLIT_WORK:-none}"; split_gate
 elif [[ -z $SPLIT ]]; then
-if (( REMOTE )); then remote_checks; fi
+if (( REMOTE )); then remote_checks; r_server_done; fi
 # (SITE_LAND_FIRST=1: the checking server's accepts land before the checks here, land_first)
 if (( REMOTE )) && (( ! lapsed )) && [[ -z $stop ]]; then land_first; fi
 # (remote: once the claim lapsed or its landing stopped, nothing is checked here: remote_checks gave those files back)
-if (( REMOTE )) && { (( lapsed )) || [[ -n $stop ]]; }; then log "the claim's landing stopped: no checks here"; else run_phases; land_first_said; fi
+if (( REMOTE )) && { (( lapsed )) || [[ -n $stop ]]; }; then log "the claim's landing stopped: no checks here"; else
+  if local_turn; then run_phases; local_turn_end; fi; land_first_said
+fi
 check_only_total
 if [[ ${SITE_AX_LAND:-0} == 1 && -n ${SITE_AX_STOP_FILE:-} ]]; then   # (SITE_AX_LAND: claims in a row with a refused checkout, above)
   if (( ${AX_COFAIL:-0} )); then echo "${CLAIM:-?}" >> "$SITE_AX_STOP_FILE.cofail" 2>/dev/null || :

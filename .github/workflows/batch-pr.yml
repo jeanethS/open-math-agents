@@ -1320,6 +1320,9 @@ jobs:
           # land: that lane lands on the new server's word, one verdict in SITE_AX_SAMPLE (10) checked here too; empty: check
           SITE_AX_MODE: ${{ vars.SITE_AX_MODE || '' }}
           SITE_AX_SAMPLE: ${{ vars.SITE_AX_SAMPLE || '' }}
+          # 1 (off by default): in land mode that lane's next claim starts once the new server's part of this one is over, not
+          # after this one's landing and sampled checks (tools/site_batch_remote.sh r_server_done; needs SITE_LANE_OVERLAP=1)
+          SITE_AX_CHECKED_EARLY: ${{ vars.SITE_AX_CHECKED_EARLY || '0' }}
           # seconds: a land-mode claim of that lane whose files the new server answers with nothing but "main checkout is
           # behind" for that long gives them back (tools/site_batch_remote.sh r_behind_seen) and the lane waits as long again;
           # after three such claims in a row its usual server for the rest of the run (tools/site_lane.sh ax_behind). 600 is

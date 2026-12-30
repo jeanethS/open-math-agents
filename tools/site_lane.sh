@@ -508,6 +508,9 @@ ov_alive() {
   local s; s=$(ps -o stat= -p "$1" 2> /dev/null) || return 1; [[ -n $s && $s != Z* ]] || return 1
   [[ -z ${2:-} || $(ov_st "$1") == "$2" ]]
 }
+# (SITE_AX_CHECKED_EARLY=1, tools/site_batch_remote.sh r_server_done: the next claim may start before this one's checks
+# on the runner, so every claim of the lane, whichever server it uses, takes this lock for its own: SITE_LOCAL_LOCK)
+ov_lock=""; [[ ${SITE_AX_CHECKED_EARLY:-0} == 1 ]] && ov_lock="$BC.ov/local.lock"
 ov_start() {
   local n=$claims slot=0 aft="" prev="" m d k ov="$BC.ov"   # (ov: $BC before the claim's own BC below)
   for k in "${OV_SLOT[@]}"; do [[ $k == 0 ]] && slot=1; done
@@ -519,6 +522,7 @@ ov_start() {
   # shell is still its parent: a shell killed before that leaves no claim behind (nothing claimed), and one killed after
   # leaves the pid the loop below follows
   ( W=$BASHPID
+    [[ -z $ov_lock ]] || export SITE_LOCAL_LOCK="$ov_lock"
     BC="$d" BATCH_MAIN_REF="refs/batch/main-s$slot" SITE_DEADLINE=$(( end + after )) SITE_CHECKED_FILE="$m.checked" \
       SITE_LANDED_FILE="$m.landed" SITE_LAND_AFTER="$prev" SITE_OUTBOX_LIVE="$ov/live" SITE_OUTBOX_LIVE_FILE="$ov/live/$n" \
       OV_M="$m" OV_W="$W" OV_SB="$ROOT/tools/site_batch.sh" \

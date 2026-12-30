@@ -280,6 +280,22 @@ r_checked_early() {
   r_early=1; ovl_mark "$SITE_CHECKED_FILE"
   log "the lane's overlap: nothing on the checking server, $u files wait only for a prerequisite of this claim to land, $(r_unlanded) accepted to land: its checks are over for the lane (its next claim may start)"
 }
+# r_server_done: SITE_AX_CHECKED_EARLY=1 (30 Dec; unset or anything else: off, as before), the new checking server's lane
+# in land mode (SITE_AX_LAND=1): its claims never say early that their checks are over (r_checked_early), so its next
+# claim waited for this one's landing before the checks here (land_first) and for its sampled re-checks. 30 Dec site-4:
+# the last verdict at 05:39, the next claim at 07:01, the server empty meanwhile. With it, the claim says so when the
+# server's part is over (nothing of it is there any more). Its sampled verdicts are still checked here and compared,
+# before the next claim may land anything (FIFO, SITE_LAND_AFTER): a wrong one stops that claim's landing too (the stop
+# on main). The two claims' checks here never run at once (SITE_LOCAL_LOCK, tools/site_batch.sh local_turn: without it,
+# off). Not when the claim's landing stopped
+r_server_done() {
+  [[ ${SITE_AX_CHECKED_EARLY:-0} == 1 && ${SITE_AX_LAND:-0} == 1 && ${r_acc:-} == land && -z ${SPLIT:-} ]] || return 0
+  [[ -n ${SITE_CHECKED_FILE:-} && ! -e $SITE_CHECKED_FILE && -n ${SITE_LOCAL_LOCK:-} ]] || return 0
+  (( ! lapsed )) && [[ -z $stop ]] || return 0
+  (( $(r_inflight) == 0 )) || return 0
+  ovl_mark "$SITE_CHECKED_FILE"
+  log "the lane's overlap: the new checking server's part of this claim is over: its next claim may start (SITE_AX_CHECKED_EARLY)"
+}
 # r_tail_end: SITE_CLAIM_TAIL_MAX=N (27 Dec; unset or 0: off, as before): end the claim early. Once a wave of this claim
 # has landed, nothing is on the server, and at most N files are left undecided, every one of them only waiting for a
 # prerequisite of this claim to land (a ladder's tail: a round of 2 files each 20-40 min, 26 Dec 20:48-22:44Z: 1 h 35

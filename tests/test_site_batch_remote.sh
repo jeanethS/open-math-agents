@@ -43,7 +43,7 @@ export BATCH_LIST_SHARE=0
 CASE_SECONDS="107:12 107b:4 107c:4 1:3 2:15 3:4 4:5 5:22 6:40 6g:240 7:3 8:2 7b:8 9:2 10:7 11:44 12:12 13:1 14:45 15:4 16:12 17:8 18:2 19:2 20:4 21:9 22:3 23:15
 24:10 25:2 26:77 27:7 28:10 29:10 30:2 31:2 32:4 33:3 34:2 35:2 36:11 37:43 38:3 39:11 40:12 41:111 42:3 43:4 44:2
 45:51 46:7 47:43 48:2 49:5 50:76 51:9 52:10 53:17 54:9 55:21 56:66 57:2 58:16 59:13 60:8 61:3 62:17 63:15 64:13 65:21
-66:1 67:9 68:12 69:3 71:61 72:6 73:5 74:4 75:2 76:5 77:8 78:3 78b:25 78c:17 79:1 80:3 71b:172 71c:71 70:5 81:11 82:6 83:31 84:3
+66:1 67:9 68:12 69:3 71:61 72:6 73:5 74:4 75:2 76:5 77:8 78:3 78b:25 78d:25 78c:17 79:1 80:3 71b:172 71c:71 70:5 81:11 82:6 83:31 84:3
 85:64 86:83 87:3 88:73 89:30 90:80 91:55 92:8 93:10 94:15 95:2 96:12 97:2 98:30 98b:60 99:30 99e:40 99k:140 100:20 101:20 102:5 103:30 103b:25 103c:20 103d:12 103e:2 103f:40 103g:3 103h:3 105:60 106:15 108:65 108d:70 108e:65 109:45 110:45 110b:35
 110c:100 110d:75"
 # The case ids, from this file's own guards (a guard that is not `if want <id>; then` at a line's start is no case)
@@ -1662,6 +1662,44 @@ chmod +x "$fx/origin.git/hooks/pre-receive"; lf_claim
 SITE_LAND_FIRST=1 lf_run 600 || fail "land first, stop: $(tail -5 "$fx/err")"
 [[ $(reported 785) == "defer the claim's landing stopped before it was checked: tried again" && $(nl 785) == 1 && $(local_checks) == 0 ]] ||
   fail "land first, stop: $(reported 785) needsLocal $(nl 785), local $(local_checks)"
+fi
+# 78d. SITE_AX_CHECKED_EARLY=1 (30 Dec), the new checking server's lane in land mode: the claim says its checks are over
+# (SITE_CHECKED_FILE: the lane's next claim may start) once the server's part is, before the checks here: its sampled
+# verdict is still checked here and compared, and lands. Those checks take the lane's lock (SITE_LOCAL_LOCK): (b) held
+# by the other claim, they wait for it; (c) held past the time a check needs before the deadline: nothing checked here,
+# the file back, keeping its place. (d) Off, no lock given, or a lane on its usual server: said at the end, as before.
+# (e) A sampled verdict that Lean here contradicts stops that server as before.
+if want 78d; then
+ce_msg="its next claim may start (SITE_AX_CHECKED_EARLY)"
+ce() {  # ce <seconds to the deadline> <SITE_AX_LAND> <SITE_LOCAL_LOCK> [<file's text>]: one proof, its verdict drawn for a check here (SITE_AX_SAMPLE=1)
+  setup; mkdir -p "$fx/repo/.github"; cp "$here/.github/site-ax-stop.sh" "$fx/repo/.github/"; rm -f "$fx/ck" "$fx/axstop"
+  echo "795 proofs/s2.lean alice ${4:-p-s2}" | claim
+  AX_STOP_PAUSE=0 SITE_AX_LAND=$2 SITE_AX_SAMPLE=1 SITE_LOCAL_LOCK=$3 SITE_CHECKED_FILE="$fx/ck" SITE_LAND_AFTER_POLL=1 SITE_REMOTE_TRY_TIMEOUT=60 SITE_REMOTE_TAIL=5 \
+    SITE_CHECK_MAX=20 SITE_DEADLINE=$(( $(date +%s) + $1 )) SITE_REMOTE_ACCEPT=land run || fail "78d: $(tail -5 "$fx/err")"
+}
+line() { grep -nF -- "$1" "$fx/err" | head -1 | cut -d: -f1; }
+rm -f "$fx/ll"; export SITE_AX_CHECKED_EARLY=1
+ce 600 1 "$fx/ll"
+m=$(line "$ce_msg"); c=$(line "there accepted, here accepted: same")
+[[ $(reported 795) == landed* && $(local_checks) == 1 && -e $fx/ck && -n $m && -n $c ]] && (( m < c )) || fail "78d a: $(reported 795), here $(local_checks), said at line $m, compared at $c: $(tail -5 "$fx/err")"
+( flock 9; sleep 25 ) 9>> "$fx/ll" & hp=$!
+ce 600 1 "$fx/ll"; wait "$hp"
+[[ $(reported 795) == landed* && $(local_checks) == 1 ]] && grep -q "the lane's other claim checks on this runner: this claim's 1 files wait for their turn" "$fx/err" &&
+  grep -qE "this claim's turn after [0-9]+s" "$fx/err" || fail "78d b: $(reported 795), here $(local_checks): $(tail -5 "$fx/err")"
+( flock 9; exec sleep 150 ) 9>> "$fx/ll" & hp=$!
+sleep 1; ce 110 1 "$fx/ll"; pkill -P "$hp" 2> /dev/null; kill "$hp" 2> /dev/null; wait "$hp" 2> /dev/null
+[[ $(reported 795) == "defer the lane's other claim was still checking on the runner: tried again" && $(local_checks) == 0 && $(site_commits) == 0 ]] ||
+  fail "78d c: $(reported 795), here $(local_checks): $(tail -5 "$fx/err")"
+rm -f "$fx/ll"
+SITE_AX_CHECKED_EARLY=0 ce 600 1 "$fx/ll"
+[[ $(reported 795) == landed* && $(local_checks) == 1 && -e $fx/ck ]] && ! grep -qF "$ce_msg" "$fx/err" || fail "78d off: $(tail -5 "$fx/err")"
+ce 600 1 ""
+[[ $(reported 795) == landed* && -e $fx/ck ]] && ! grep -qF "$ce_msg" "$fx/err" || fail "78d, no lock: $(tail -5 "$fx/err")"
+ce 600 0 "$fx/ll"
+[[ $(reported 795) == landed* && -e $fx/ck ]] && ! grep -qF "$ce_msg" "$fx/err" || fail "78d, the usual server: $(tail -5 "$fx/err")"
+ce 600 1 "$fx/ll" sorry
+grep -qF "$ce_msg" "$fx/err" && grep -q "there accepted, here rejected: DIFFERS" "$fx/err" && [[ $(reported 795) == rejected* && -s $fx/axstop ]] || fail "78d e: $(reported 795), stop $(cat "$fx/axstop" 2>/dev/null): $(tail -5 "$fx/err")"
+unset SITE_AX_CHECKED_EARLY
 fi
 # 79. (Codex 3) SITE_RUNNER_FAULTS=0: every file is at its cap before it is sent (runnerFaults 0 >= 0): checked here,
 # never sent, as main's cap of 0 (no runner failure deferred).
