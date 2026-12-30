@@ -17,6 +17,7 @@ echo 'use 56 2099999999' > "$control"
 cd work_1
 git init -q -b main base
 G='git -C base'
+$G config maintenance.auto false
 MYREPO=$($G rev-parse --absolute-git-dir)
 source <(sed -n '
   /^group_builder_enabled() {/,/^}/p
