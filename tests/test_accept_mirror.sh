@@ -275,13 +275,17 @@ reclone() {
   rm -rf "$fx/ws"
   git clone -q --depth 1 --single-branch --branch main --no-tags --filter=blob:none --no-checkout "file://$fx/origin.git" "$fx/ws" 2>/dev/null
 }
-sed -n '/^declare -F catalogue_files/,/^message()/{ /^message()/!p; }' "$here/tools/accept_mirror.sh" > "$fx/basis-functions.sh"
+# A missing helper in a shell condition can look like a legitimate false result.
+sed -n -e '/^num() /p' -e '/^provisional() /p' -e '/^at_acceptance_on_main() /p' \
+  -e '/^declare -F catalogue_files/,/^message()/{ /^message()/!p; }' "$here/tools/accept_mirror.sh" > "$fx/basis-functions.sh" || exit 1
 basis_probe() (
   ROOT=$here; WS="$fx/ws"; BC="$fx/bc"; mkdir -p "$BC"; G=(git -C "$WS"); deadline=0
-  source "$here/tools/batch_lib.sh"
-  eval "$(sed -n '/^num() /p' "$here/tools/accept_mirror.sh")"
-  source "$fx/basis-functions.sh"
+  source "$here/tools/batch_lib.sh" || return 1
   log() { :; }
+  source "$fx/basis-functions.sh" || return 1
+  declare -F num provisional at_acceptance_on_main basis_on_live >/dev/null || {
+    echo "basis probe: missing accept_mirror helper" >&2; return 1
+  }
   skip_note() { printf '%s\t%s\t%s\n' "$@" >> "$BC/mirror.skip"; }
   declare -a SEQ=() PATHS=() SENV=() PREREQS=() ACC=() BLOB=() HELD=() ALREADY=()
   declare -A MB=() RECOVERY_UNKNOWN=()

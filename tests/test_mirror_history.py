@@ -255,6 +255,7 @@ class MirrorCreditRecovery(unittest.TestCase):
 
     def run_shell(self, source, tail=""):
         q = shlex.quote
+        credit = self.section("\nprovisional() {", "\nread_rows() {")
         header = f"""set -euo pipefail
 WS={q(str(self.repo))}; BC={q(str(self.base))}; LIVE={q(self.git('rev-parse', 'HEAD'))}; G=(git -C {q(str(self.repo))})
 ROOT={q(str(ROOT))}
@@ -266,6 +267,8 @@ declare -A MB=() ROW_HOLD=() RECOVERED=() RECOVERY_UNKNOWN=() REQUEUED=()
 REPORT_FAILED=0; KILL_STOP=0; CURSOR=99; MORE=0; C=''
 # (these fixtures are final-credit rows: a site that says creditFinal; a site that says nothing is 0)
 CREDIT_FINAL=1
+{credit}
+declare -F provisional at_acceptance_on_main >/dev/null || {{ echo "missing mirror credit helper" >&2; exit 1; }}
 HISTORY_FILE=$BC/history.json
 mirror_history() {{ return 0; }}
 basis_recover() {{ GIT_NO_LAZY_FETCH=1 git -C {q(str(self.repo))} cat-file -e "$1^{{tree}}"; }}
