@@ -618,6 +618,23 @@ test("a check that ran out of time can be fixed, one that stopped on the site's 
   assert.deepEqual(plan.find((x) => /^Send these again/.test(x.do)).files.map((f) => f.problem), ["proofs/erdos-2.lean"]);
 });
 
+test("lts_what_now proposes a last step only when the desk is known to hand it out now", async () => {
+  more.oneStep = [{ reduction: "erdos-2.R1", steps: 2, problem: "erdos-2", step: "erdos-2.R1.H2", by: "bob", since: null, proved: [{ k: 1, id: "erdos-2.R1.H1", handle: "bob" }] }];
+  const proposed = async () => JSON.stringify((await good("lts_what_now")).plan).includes("erdos-2.R1.H2");
+  // Not known (here the proofs on main and the files waiting at the site are not read): listed by lts_almost_done with takeable null, never proposed.
+  assert.equal((await good("lts_almost_done")).problems[0].takeable, null);
+  assert.equal(await proposed(), false, "a last step that is not known to be takeable is not proposed");
+  // Stopped (its problem's statement is under review), then proved on main already: not proposed either.
+  desk.flagged.push("erdos-2");
+  assert.equal(await proposed(), false, "a stopped last step is not proposed");
+  desk.flagged.length = 0;
+  desk.onMain = ["erdos-2.R1.H2"];
+  assert.equal(await proposed(), false, "a last step whose proof is on main is not proposed");
+  // The rule itself: takeable must be true, and the statement read (an unread ancestor hidden behind another stop is not takeable either).
+  const { readFileSync } = await import("node:fs");
+  assert.match(readFileSync(new URL("../lib/mcp-more.ts", import.meta.url), "utf8"), /lastRead = last\?\.filter\(\(p\) => p\.takeable === true && !byNameOnly\(String\(p\.last_step\)\)\)/);
+});
+
 // (last: it changes which statements count as unread for the whole file)
 test("lts_pick_for_budget and lts_what_now propose no statement that nobody has read against its source", async () => {
   const { setUnread } = await import("../lib/handoutstop.ts");
