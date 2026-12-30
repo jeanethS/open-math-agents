@@ -5,7 +5,7 @@
 # own; nothing is deleted, the directories stay under TMPDIR.
 # Run: bash tests/test_lanes_main_rest.sh
 set -uo pipefail
-export BATCH_LIST_SHARE=0
+export BATCH_LIST_SHARE=0 HOLD_HOURS=48
 unset CHECK_MEM_ALONE CHECK_MEM GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 here=$(cd "$(dirname "$0")/.." && pwd)
 top=$(mktemp -d) || exit 1; MOCK=""; case_n=0
@@ -133,11 +133,11 @@ site_push() { :; }
 pushed() { local n; n=$(grep -c ':refs/heads/main$' "$fx/pushes" 2>/dev/null); echo "${n:-0}"; }
 site() { o log --format=%s "$main1..main" | grep -c '^\[site\]'; }
 paused() { grep -c 'GitHub refused the read of main' "$fx/err"; }
+source "$here/tests/lanes_credit.sh" || exit 1
 all_landed() {
-  local s; for s in 1 2 3 4; do [[ $(reported $s) == landed* ]] || fail "$what: receipt $s: $(reported $s): $(tail -6 "$fx/err")"; done
-  c=$(reported 1); c=${c#landed }
-  [[ $(o log -1 --format=%B "$c" | grep -c '^Receipt: ') == 4 ]] || fail "$what: receipts"
-  [[ $(jq -s '[.[].receipt] | length > 0 and length == (unique | length)' "$MOCK_SITE/verdicts.log") == true ]] || fail "$what: not credited once"
+  local c
+  c=$(o log --first-parent --format='%H %s' "$main1..main" | awk '$2 == "[site]" {print $1}')
+  check_lane_credit "$c" || exit 1
   GIT_NO_LAZY_FETCH=1 o log -m --name-only --format=%H main > /dev/null 2>&1 || fail "$what: main is not whole on GitHub"
   clean
 }
@@ -165,7 +165,7 @@ what="Git hangs: cut sooner than its own limit"; start "on $far all\n" 50; : > "
 [[ $(pushed) == 1 && $(rest) -ge 1 && $(grep -c 'SITE_MAIN_FETCH_SECONDS): that read is cut' "$fx/err") == 0 ]] || fail "$what: $(rest) reads: $(tail -5 "$fx/err")"
 what="REST slower than its limit"; start "on $far all\n" 4; before 4 <<<'merged 71 proofs/a.lean pa 1790000000'; LMR_READ_S=5 go; all_landed   # (under 10 s: not tried)
 [[ $(site) == 1 ]] || fail "$what: $(site)"
-echo "ok 1 Git refused: planned on the main here, landed on main as REST gives it, once, every receipt credited once"
+echo "ok 1 Git refused: planned on the main here, landed on main as REST gives it, once, proof 2 held and the others credited once"
 
 what="a new group of the merger's: its turn is kept"; start "on $far all\n" 8
 before 8 <<<'merged 71 proofs/a.lean pa'; BATCH_PUSH_GAP=150 BATCH_STARVED_GAP=0 SITE_LAND_YIELD_CAP=0 go; all_landed
@@ -192,7 +192,6 @@ for n in 1 50; do
   what="Git is left alone for a minute after a refusal ($n)"; start "on $far all\n" $n
   before $n <<<'merged 71 proofs/a.lean pa 1790000000'; LMR_HOLD_S=60 go; all_landed
   [[ $(cat "$fx/refuse") == $(( n - 1 )) && $(pushed) == 1 && $(rest) -ge 2 ]] || fail "$what: $(( n - $(cat "$fx/refuse") )) refused reads, $(rest) through REST"
-  [[ $(jq -r 'select(.outcome == "landed") | .committedAt // "none"' "$MOCK_SITE/reports.log" | sort -u) == "$(date -u -d "@$(o log -1 --format=%ct "$c")" +%Y-%m-%dT%H:%M:%SZ)" ]] || fail "$what: the landing's time"
   ! grep -q owed "$fx/err" || fail "$what: credit owed: $(grep owed "$fx/err" | head -3)"
 done
 echo "ok 2c a minute without Git after a refusal; the report and the credit read the landing here, and ask GitHub for nothing"

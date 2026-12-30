@@ -5,7 +5,7 @@
 # directory and a mock site of its own; nothing is deleted, the directories stay under TMPDIR.
 # Run: bash tests/test_lanes_api_land.sh
 set -uo pipefail
-export BATCH_LIST_SHARE=0
+export BATCH_LIST_SHARE=0 HOLD_HOURS=48
 unset CHECK_MEM_ALONE CHECK_MEM
 here=$(cd "$(dirname "$0")/.." && pwd)
 top=$(mktemp -d) || exit 1; MOCK=""; case_n=0; PORT0=$((20000 + RANDOM % 20000))
@@ -157,12 +157,12 @@ C
 sent() { local n; n=$(grep -c "^$1 .* lane-token$" "$fx/calls" 2>/dev/null); echo "${n:-0}"; }
 pushed() { local n; n=$(grep -c ':refs/heads/main$' "$fx/pushes" 2>/dev/null); echo "${n:-0}"; }
 site() { o log --format=%s "$main1..main" | grep -c '^\[site\]'; }
+source "$here/tests/lanes_credit.sh" || exit 1
 all_landed() {
-  local s c; for s in 1 2 3 4; do [[ $(reported $s) == landed* ]] || fail "$what: receipt $s: $(reported $s): $(tail -4 "$fx/err")"; done
-  c=$(reported 1); c=${c#landed }
+  local c
+  c=$(o log --first-parent --format='%H %s' "$main1..main" | awk '$2 == "[site]" {print $1}')
+  check_lane_credit "$c" || exit 1
   [[ $(o log -1 --format='%an %cn' "$c") == "github-actions[bot] github-actions[bot]" && $(o show "$c:statements/n1.lean") == "n1-é-statement" ]] || fail "$what: not the lane's own commit"
-  [[ $(o log -1 --format=%B "$c" | grep -c '^Receipt: ') == 4 ]] || fail "$what: receipts"
-  [[ $(jq -s '[.[].receipt] | length > 0 and length == (unique | length)' "$MOCK_SITE/verdicts.log") == true ]] || fail "$what: not credited once"
 }
 none_landed() { local s; for s in 1 2 3 4; do [[ $(reported $s) == defer* ]] || fail "$what: receipt $s: $(reported $s)"; done; [[ $(site) == 0 ]] || fail "$what: something landed"; }
 go() { run || fail "$what: exit $RC: $(tail -5 "$fx/err")"; }
@@ -175,7 +175,7 @@ done
 what="the next claim: the API at once"; start "on $far all\n" 124; date +%s > "$fx/stamp.api-since"; go; all_landed; [[ $(pushed) == 0 && $(site) == 1 ]] || fail "$what: $(pushed)"
 what="half an hour later: a push first"; start "on $far all\n" real; echo $(( $(date +%s) - 1801 )) > "$fx/stamp.api-since"; go; all_landed; [[ $(pushed) == 1 && $(sent POST) == 0 ]] || fail "$what: $(pushed)"
 what="pushes work"; start "on $far site-5\n" real; go; all_landed; [[ $(pushed) == 1 && $(sent POST) == 0 ]] || fail "$what: the API used"
-echo "ok 1 a push cut or failed by the server: the same commit lands through the API, with every receipt, credited once"
+echo "ok 1 a push cut or failed by the server: the same commit lands through the API, with every receipt, proof 2 held and the others credited once"
 
 for line in - 'off\n' 'on\n' "on $far\n" "on 1000000000 site-5\n" "on $far site-6\n" "on $far site-5 x\n" "on $far site-5\nx\n" "on $far  all\n"; do
   what="switch [$line]"; start "$line" 124; go; none_landed; [[ $(sent POST) == 0 && $(pushed) == 3 ]] && grep -q 'an outage' "$fx/err" || fail "$what: used, or not as before: $(pushed)"
