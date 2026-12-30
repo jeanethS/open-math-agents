@@ -28,6 +28,8 @@ The command needs **only local files**. A future trusted exporter would need the
 | `solved_compact.db`, `steps_compact.db`, `stats.db` | Complete read-only results for [compact solutions](../lib/solvedrows.ts), [compact steps](../lib/steps.ts) and raw `stats` from the same DB snapshot. Only `stats.solved` is needed from the counters. Preserve solution PR keys, step data and timestamps. |
 | `live.json` | Independently observed `json1:ledger-merged-stats` from DESK_KV. Preserve `at`, `value.countedAt` and `value.solved`. Each solved row has `problem_id` and `polarity` of `proof` or `disproof`. |
 
+Use explicit time zones for ledger manifest and database timestamps. Database rows can use PostgreSQL offsets and up to six fractional digits. Even one microsecond past the cutoff invalidates the capture. A compact step's optional overrides may supply finite points, including zero, and must preserve its identity and reduction.
+
 Use a dedicated directory of regular JSON files. Stage one immutable generation, then expose it atomically. Its `manifest.json` contains the following fields.
 
 | Field | Contract |
@@ -39,7 +41,7 @@ Use a dedicated directory of regular JSON files. Stage one immutable generation,
 
 The exporter needs read-only access to the matching repository revision and ingestion and queue watermarks. Reconcile additions, replacements, deletions and withdrawals against the source interval, including unlisted shards and pending ingestion. Reconcile any unlisted shards into the capture manifests or mark the capture incomplete. Recheck source watermarks before committing the manifest. Never advance the cutoff on an old export. Checksums detect damaged bytes. They cannot establish completeness or authenticate an exporter. Historical shard dates may predate the capture.
 
-The command [combines both ledgers](../lib/ledgercore.ts) by PR, reconstructs nested closures and applies the same first-solve, twin and disproof rules. It uses both the DB solutions and raw statistics, which serve different purposes. Each replay starts from current inputs so removed evidence can disappear. Desk-only withdrawal and review vetoes still belong to the desk. The comparison covers neither those decisions nor points, profiles or other statistics.
+The command [combines both ledgers](../lib/ledgercore.ts) by PR, reconstructs nested closures and applies the same first-solve, twin and disproof rules. A compact DB solution can suppress the corresponding ledger entry even when raw statistics omit it. In that case the replay and the live copy can agree while both miss a disproof. Reconcile such differences before declaring a capture complete. Each replay starts from current inputs so removed evidence can disappear. Desk-only withdrawal and review vetoes still belong to the desk. The comparison covers neither those decisions nor points, profiles or other statistics.
 
 ## Operating envelope
 

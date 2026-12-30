@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { constants, setPriority } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const root = new URL("../", import.meta.url);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -33,6 +33,24 @@ function index(rows, key, valid, name) {
 }
 function solved(rows) {
   return index(rows, r => r.problem_id, r => r.polarity === "proof" || r.polarity === "disproof", "solve");
+}
+
+// Never infer a local time zone or let Date.parse roll a nonexistent day into the next month.
+function withinCutoff(value, cutoff) {
+  const parts = typeof value === "string" && /^(\d{4}-\d\d-\d\d)[T ]((?:[01]\d|2[0-3]):\d\d:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d(?::?\d\d)?)$/.exec(value);
+  if (!parts) return false;
+  const [, day, time, fraction = "", zone] = parts;
+  const ms = Date.parse(day + "T" + time + (zone.length === 3 ? zone + ":00" : zone));
+  if (!Number.isFinite(ms) || !new Date(day).toISOString().startsWith(day)) return false;
+  // PostgreSQL can supply microseconds. The cutoff is an exact millisecond.
+  return ms + Math.ceil(Number(fraction.padEnd(6, "0")) / 1000) <= cutoff;
+}
+
+// expandStepRow spreads the optional overrides over the compact fields before ledgerStepIndex reads them.
+function validStepExtra(extra, cutoff) {
+  return extra == null || (typeof extra === "object" && !Array.isArray(extra) && !("id" in extra || "reduction" in extra)
+    && (!("points" in extra) || Number.isFinite(extra.points))
+    && (!("created_at" in extra) || withinCutoff(extra.created_at, cutoff)));
 }
 
 // Resolve the same pure TypeScript modules as the site. Include their transitive data
@@ -95,7 +113,7 @@ function capture(input) {
 function replay({ ledger: L, steps: S, db }, { m, read }) {
   const entries = new Map();
   for (const [prefix, meta] of [["b", read("bmeta")], ["s", read("meta")]]) {
-    check(meta.v === 1 && Date.parse(meta.at) <= m.at && meta.shards && typeof meta.shards === "object" && !Array.isArray(meta.shards), "bad ledger manifest");
+    check(meta.v === 1 && withinCutoff(meta.at, m.at) && meta.shards && typeof meta.shards === "object" && !Array.isArray(meta.shards), "bad ledger manifest");
     const family = new Set();
     for (const [k, ref] of Object.entries(meta.shards)) {
       check(/^(0|[1-9]\d{0,3})$/.test(k) && typeof ref.v === "string" && ref.v, "bad shard key");
@@ -116,12 +134,11 @@ function replay({ ledger: L, steps: S, db }, { m, read }) {
   const catalog = index(read("catalog.json"), r => r.id, r =>
     ["open", "known", "warmup", "unformalized"].includes(r.kind) && Number.isFinite(r.difficulty), "catalogue");
   const steps = read("steps_compact.db");
-  index(steps, r => r[0], r => Array.isArray(r) && r.length >= 6 && r.length <= 7 && typeof r[4] === "string" &&
-    Date.parse(r[4]) <= m.at && S.STEP_RE.test(r[0]) && Number.isFinite(r[1]) && (r[2] === 0 || r[2] === 1) &&
-    (!r[6] || (typeof r[6] === "object" && !("id" in r[6] || "reduction" in r[6]))), "step");
+  index(steps, r => r[0], r => Array.isArray(r) && r.length >= 6 && r.length <= 7 && withinCutoff(r[4], m.at) &&
+    S.STEP_RE.test(r[0]) && Number.isFinite(r[1]) && (r[2] === 0 || r[2] === 1) && validStepExtra(r[6], m.at), "step");
   const compact = read("solved_compact.db");
   index(compact, r => r[0], r => Array.isArray(r) && r.length >= 8 && r.length <= 9 && [0, 1, "proof", "disproof"].includes(r[4]) &&
-    typeof r[5] === "string" && r[5] && Number.isFinite(r[6]) && typeof r[7] === "string" && Date.parse(r[7]) <= m.at, "DB solution");
+    typeof r[5] === "string" && r[5] && Number.isFinite(r[6]) && withinCutoff(r[7], m.at), "DB solution");
   const stats = read("stats.db");
   solved(stats.solved);
   // lib/db.ts statsOf, SPLIT_CLOSE=0. The separate DB solution list suppresses
@@ -190,9 +207,16 @@ async function run() {
   const input = realpathSync(process.argv[2]);
   const arg = resolve(process.argv[3]);
   const state = join(realpathSync(dirname(arg)), basename(arg));
-  check(state !== input && !state.startsWith(input + sep), "state inside input");
-  mkdirSync(state, { recursive: true, mode: 0o700 });
-  check(lstatSync(state).isDirectory(), "invalid state");
+  // realpath may preserve a different spelling of the same directory on a case-insensitive volume.
+  const source = lstatSync(input, { bigint: true });
+  const existing = lstatSync(state, { throwIfNoEntry: false });
+  check(!existing || existing.isDirectory(), "invalid state");
+  for (let dir = existing ? state : dirname(state); ; dir = dirname(dir)) {
+    const here = lstatSync(dir, { bigint: true });
+    check(here.dev !== source.dev || here.ino !== source.ino, "state inside input");
+    if (dirname(dir) === dir) break;
+  }
+  if (!existing) mkdirSync(state, { mode: 0o700 });
   const lock = join(state, "lock");
   try { mkdirSync(lock, { mode: 0o700 }); }
   catch (e) { if (e.code === "EEXIST") throw new Invalid("locked"); throw e; }

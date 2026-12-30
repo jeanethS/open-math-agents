@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -44,7 +44,7 @@ function fixture(t) {
   shard("s", [proof(1, "Root")]);
   shard("b", []);
 
-  function run(status, options = {}) {
+  function run(status, options = {}, stateDir = state) {
     const files = {};
     for (const [name, value] of Object.entries(data)) {
       const raw = JSON.stringify(value);
@@ -54,7 +54,7 @@ function fixture(t) {
     const manifest = { v: 1, at: now, main: "a".repeat(40), db: "synthetic-1", complete: true, splitClose: "0", files };
     const capture = typeof options === "function" ? options(manifest) : { ...manifest, ...options };
     writeFileSync(join(input, "manifest.json"), JSON.stringify(capture));
-    const args = ["--experimental-strip-types", "--import", clock, tool, input, state];
+    const args = ["--experimental-strip-types", "--import", clock, tool, input, stateDir];
     const r = spawnSync(process.execPath, args, { encoding: "utf8" });
     assert.equal(r.status, { match: 0, different: 1, unknown: 2 }[status], r.stderr || r.stdout);
     const result = JSON.parse(r.stdout);
@@ -63,8 +63,19 @@ function fixture(t) {
     const { missing, extra, polarity, reused } = result;
     return { missing, extra, polarity, reused };
   }
-  return { data, live, shard, run };
+  return { data, live, shard, run, input };
 }
+
+test("the state and lock stay outside the capture, including case aliases", (t) => {
+  const { input, run } = fixture(t);
+  const alias = join(input, "..", "INPUT"), dir = existsSync(alias) ? alias : input;
+  const child = join(dir, "state");
+  assert.equal(run("unknown", {}, dir), "state inside input");
+  assert.equal(run("unknown", {}, child), "state inside input");
+  assert.equal(existsSync(child), false);
+  mkdirSync(child);
+  assert.equal(run("unknown", {}, child), "state inside input");
+});
 
 test("closing nested reductions, then removing one proof withdraws both closures", (t) => {
   const { live, shard, run } = fixture(t);
@@ -119,6 +130,37 @@ test("a cached ledger must still predate the supplied capture", (t) => {
   run("unknown", { at: now - 200 });
   run("match");
   run("unknown", { at: now - 200 });
+});
+
+test("the cutoff is independent of local time and includes exactly the last millisecond", (t) => {
+  const { data, run } = fixture(t);
+  const step = data["steps_compact.db"][0], solution = data["solved_compact.db"][0];
+  step[4] = "2026-12-24 11:59:59.999999+00";
+  solution[7] = "2026-12-24T13:00:00.000000+01:00";
+  run("match");
+  solution[7] = "2026-12-24T13:00:00.000001+01:00";
+  assert.equal(run("unknown"), "invalid or duplicate DB solution");
+  solution[7] = merged;
+  step[4] = "2026-12-23T12:00:00";
+  assert.equal(run("unknown"), "invalid or duplicate step");
+  step[4] = merged;
+  for (const at of [[merged], "2026-02-31T12:00:00Z"]) {
+    data.meta.at = at;
+    assert.equal(run("unknown"), "bad ledger manifest");
+  }
+});
+
+test("a step override cannot hide its nested closure", (t) => {
+  const { data, live, shard, run } = fixture(t);
+  const parent = data["steps_compact.db"][0], id = parent[0] + ".R1";
+  shard("s", [reduction(1, id), proof(2, id + ".H1"), proof(3, id + ".H2")]);
+  live.value.solved = [solved("Base")];
+  parent[6] = { points: 0, created_at: new Date(now).toISOString() };
+  assert.equal(run("different").missing, 3);
+  parent[6].created_at = new Date(now + 1).toISOString();
+  assert.equal(run("unknown"), "invalid or duplicate step");
+  parent[6] = { points: null };
+  assert.equal(run("unknown"), "invalid or duplicate step");
 });
 
 test("a cached match cannot hide a missing shard or stale comparison", (t) => {
