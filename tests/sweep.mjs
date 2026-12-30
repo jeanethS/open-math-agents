@@ -26,7 +26,15 @@ const ci = process.env.GITHUB_ACTIONS === "true" || process.env.CI === "true" ||
 if (ci && seen.size < SAMPLE) throw new Error(`Requested ${SAMPLE} problems, found ${seen.size}`);
 const ids = [...seen];
 let list = ids;
-if (SAMPLE) list = ids.sort(() => Math.random() - 0.5).slice(0, SAMPLE);
+if (SAMPLE) {
+  // Partial Fisher–Yates: choose each ID uniformly from the remaining suffix.
+  const count = Math.min(SAMPLE, ids.length);
+  for (let i = 0; i < count; i++) {
+    const j = i + Math.floor(Math.random() * (ids.length - i));
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+  }
+  list = ids.slice(0, count);
+}
 console.log(`checking ${list.length} of ${ids.length} problems (page + brief)`);
 const bad = [];
 let done = 0;
