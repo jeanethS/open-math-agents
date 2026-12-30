@@ -51,14 +51,15 @@ function fixture(t) {
       writeFileSync(join(input, name), raw);
       files[name] = digest(raw);
     }
-    const manifest = { v: 1, at: now, main: "a".repeat(40), db: "synthetic-1", complete: true, splitClose: "0", files, ...options };
-    writeFileSync(join(input, "manifest.json"), JSON.stringify(manifest));
+    const manifest = { v: 1, at: now, main: "a".repeat(40), db: "synthetic-1", complete: true, splitClose: "0", files };
+    const capture = typeof options === "function" ? options(manifest) : { ...manifest, ...options };
+    writeFileSync(join(input, "manifest.json"), JSON.stringify(capture));
     const args = ["--experimental-strip-types", "--import", clock, tool, input, state];
     const r = spawnSync(process.execPath, args, { encoding: "utf8" });
     assert.equal(r.status, { match: 0, different: 1, unknown: 2 }[status], r.stderr || r.stdout);
     const result = JSON.parse(r.stdout);
     assert.equal(result.status, status);
-    if (status === "unknown") return;
+    if (status === "unknown") return result.reason;
     const { missing, extra, polarity, reused } = result;
     return { missing, extra, polarity, reused };
   }
@@ -129,6 +130,26 @@ test("a cached match cannot hide a missing shard or stale comparison", (t) => {
   data.meta.shards[1] = { n: 1, v: "unavailable" };
   data.meta.count++;
   run("unknown");
+});
+
+test("rejects a null capture manifest", (t) => {
+  assert.equal(fixture(t).run("unknown", () => null), "unsupported or incomplete capture");
+});
+
+for (const files of [undefined, null, [], "not a map", 1, true]) {
+  test(`rejects manifest files = ${JSON.stringify(files)} before checking inventory`, (t) => {
+    assert.equal(fixture(t).run("unknown", { files }), "invalid manifest files");
+  });
+}
+
+test("rejects malformed digests before using them in the cache key", (t) => {
+  const { run } = fixture(t);
+  const reason = meta => run("unknown", m => ({ ...m, files: { ...m.files, meta } }));
+  const wrong = "a".repeat(64);
+  assert.equal(reason([wrong]), "invalid manifest digest");
+  assert.equal(reason(wrong.toUpperCase()), "invalid manifest digest");
+  assert.equal(reason(wrong.slice(1)), "invalid manifest digest");
+  assert.equal(reason(wrong), "input digest");
 });
 
 for (const [reason, corrupt] of Object.entries({

@@ -61,10 +61,15 @@ function capture(input) {
   const initial = stamp(marker);
   check(lstatSync(marker).size <= MiB, "manifest too large");
   const m = JSON.parse(readFileSync(marker, "utf8"));
-  check(m.v === 1 && m.complete === true && m.splitClose === "0" && Number.isSafeInteger(m.at)
+  check(m?.v === 1 && m.complete === true && m.splitClose === "0" && Number.isSafeInteger(m.at)
     && typeof m.main === "string" && /^[a-f0-9]{40}$/.test(m.main) && typeof m.db === "string" && /^[a-zA-Z0-9_.-]{1,100}$/.test(m.db), "unsupported or incomplete capture");
+  check(m.files && typeof m.files === "object" && !Array.isArray(m.files), "invalid manifest files");
   const files = Object.keys(m.files).sort();
-  check(files.every(n => /^(?:b?meta|[bs]\d{1,4}|catalog\.json|live\.json|(?:stats|solved_compact|steps_compact)\.db)$/.test(n)), "unexpected input");
+  for (const name of files) {
+    check(/^(?:b?meta|[bs]\d{1,4}|catalog\.json|live\.json|(?:stats|solved_compact|steps_compact)\.db)$/.test(name), "unexpected input");
+    const digest = m.files[name];
+    check(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "invalid manifest digest");
+  }
   const inventory = () => readdirSync(input).filter(n => n !== "manifest.json").sort().join("\n");
   check(inventory() === files.join("\n"), "capture inventory");
   const seen = new Map();
