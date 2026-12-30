@@ -99,9 +99,9 @@ codeql = ["codeql-actions.yml", "codeql-javascript-typescript.yml", "codeql-pyth
 for n in codeql + ["test.yml", "physics-check.yml", "physics-merge.yml", "checker-staging.yml"]:
     calls = [l for l in text(n).splitlines() if re.search(r"\bcurl\b.*-K -", l)]
     assert calls and all(re.search(r"--connect-timeout \d+ --max-time \d+ --retry \d+ --retry-all-errors --retry-max-time \d+ ", l) for l in calls), (n, calls)
-for n in codeql:   # the same read; actions: read is for the list of main's files
+for n in codeql:   # the same read, their rights as before (no READ_LIST here: their reader is the pull request's own copy, which gets no more rights)
     w = load(n); (job,) = w["jobs"].values(); read = job["steps"][0]
-    assert "actions/checkout" not in text(n) and w["permissions"] == {"contents": "read", "actions": "read", "security-events": "write"} and read["env"]["READ_LIST"] == 1, (n, w["permissions"])
+    assert "actions/checkout" not in text(n) and w["permissions"] == {"contents": "read", "security-events": "write"} and "READ_LIST" not in read["env"], (n, w["permissions"])
     assert read["run"].rstrip().endswith('bash "$RUNNER_TEMP/read_tree.sh" sparse') and read["env"]["PATTERNS"], n
     assert "contents/.github/read_tree.sh?ref=$GITHUB_SHA" in read["run"], n
 w = load("checker-staging.yml"); script = load(codeql[0])["jobs"]["analyze"]["steps"][0]["run"]   # (the same read as CodeQL's)
