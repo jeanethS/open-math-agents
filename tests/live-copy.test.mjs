@@ -375,6 +375,46 @@ test("one slow graveyard refresh survives the foreground deadline and restores b
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test("a slow graveyard reply cannot replace a peer's recovery already seen by this isolate", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finish;
+  const fetch = t.mock.method(g, "fetch", () => new Promise(resolve => { finish = resolve; }));
+  const log = t.mock.method(console, "error", () => {});
+  const first = GET(request());
+  await new Promise(setImmediate);
+  now += 1000;
+  t.mock.timers.tick(1000);
+  assert.equal((await first).status, 503);
+  const peer = JSON.stringify({ at: now, value: releases });
+  kv.set(graveyardKey, peer);
+  assert.equal((await (await GET(request())).json()).rows.length, 2);
+  finish(Response.json({ ...releases, byProblem: [counts] }));
+  await settle();
+  assert.equal(kv.get(graveyardKey), peer);
+  assert.equal((await (await GET(request())).json()).rows.length, 2);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(log.mock.callCount(), 0);
+});
+
+test("the foreground deadline can use the validated graveyard while its cache write is pending", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  DB.graveyard = releases;
+  let finish;
+  t.mock.method(g.__env.DESK_KV, "put", (k, v) => new Promise(resolve => { finish = () => { kv.set(k, v); resolve(); }; }));
+  const first = GET(request());
+  await new Promise(setImmediate);
+  assert.equal(typeof finish, "function");
+  now += 1000;
+  t.mock.timers.tick(1000);
+  assert.equal((await first).status, 200);
+  assert.equal(kv.has(graveyardKey), false);
+  finish();
+  await settle();
+  assert.deepEqual(JSON.parse(kv.get(graveyardKey)).value, releases);
+});
+
 test("bad refreshes preserve yesterday's usable copy, back off locally, and never block peer recovery", async t => {
   const { GET } = await load(++n, "app/api/research/returns/route.ts");
   const db = await load(n, "lib/db.ts");

@@ -801,27 +801,34 @@ function usableGraveyardCopy<T>(entry: Entry<T> | null): entry is Entry<T> {
 let graveyardAfter = 0, graveyardPause = 0;
 async function readGraveyard<T>(last: Entry<T> | null, ttl: number, later: ReturnType<typeof waitUntilFn>,
   start: (ms: number, accept: (value: T) => boolean) => Promise<T>): Promise<T> {
-  if (Date.now() >= graveyardAfter) {
-    const until = graveyardAfter = Date.now() + 15_000;
+  const started = Date.now();
+  if (started >= graveyardAfter) {
+    const until = graveyardAfter = started + 15_000;
+    // Another request may have read a peer's recovery while our query ran. Our own validated
+    // reply is also here before the shared cache writes finish, even if they take over a second.
+    const recovered = () => {
+      const m = MEM.get(GRAVEYARD_COPY) as Entry<T> | undefined;
+      return m && m.at >= started && usableGraveyardCopy(m) ? m : null;
+    };
     // Register before choosing the budget. Some runtimes expose waitUntil outside a request but reject its use.
     const work = Promise.resolve().then(() => start(later ? 3000 : 1000,
-      value => graveyardAfter === until && Date.now() < until && usableGraveyard(value)))
+      value => graveyardAfter === until && Date.now() < until && !recovered() && usableGraveyard(value)))
+      .catch(() => recovered()?.value ?? null)
       .then(value => {
-        if (graveyardAfter === until) graveyardAfter = graveyardPause = 0;
-        return value;
-      }, () => {
-        if (graveyardAfter === until) {
+        if (graveyardAfter !== until) return value;
+        if (value !== null) graveyardAfter = graveyardPause = 0;
+        else {
           graveyardPause = Math.min(300_000, graveyardPause * 2 || 30_000);
           graveyardAfter = Date.now() + graveyardPause;
           console.error({ event: "graveyard_refresh_failed", retryMs: graveyardPause });
         }
-        return null;
+        return value;
       });
     if (later) {
       try { later(work); } catch { later = null; }
     }
     if (!later || !usableGraveyardCopy(last) || Date.now() - last.at >= 3 * ttl) {
-      const value = await within(work, 1000).catch(() => null);
+      const value = await within(work, 1000).catch(() => recovered()?.value ?? null);
       if (value !== null) return value;
     }
   }
