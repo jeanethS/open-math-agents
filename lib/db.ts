@@ -17,6 +17,7 @@ import { stageCredit, type CreditWrite, type CreditResult } from "@/lib/creditba
 import { biologyProblem } from "@/lib/biology";
 import { LIST_KEY as ELSEWHERE_KEY, addReport, saveReport, type Cleared, type ElsewhereReport, type Report, type ReportKV } from "@/lib/elsewherestore";
 import { globalCopyAt, renewGlobal } from "@/lib/edgecache";
+import { solvedIds } from "@/lib/solved-index";
 import type { SolvedVersion } from "@/lib/solvedview";
 import { idSet, NOREPEAT_DAYS, NOREPEAT_OFF_KEY, noRepeatOn, RELEASED_MAX, STALE, type NoRepeat } from "@/lib/norepeat";
 
@@ -1120,20 +1121,70 @@ export function getStats(reader: "desk"): Promise<DeskSolved | null>;
 export function getStats(reader?: "desk"): Promise<Stats | DeskSolved | null> {
   return reader === "desk" && liveCopyOn() ? deskSolved() : withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
 }
-type DeskSolved = Pick<Stats, "solved"> & { late?: boolean };
+type DeskSolved = Pick<Stats, "solved"> & { late?: boolean; stepsPaused?: boolean };
 /** A copy of the statistics' last copy, kept two days: what is solved stays solved, so the desk skips it however long no newer one is made. */
 const FLOOR_KEY = "desk-solved-floor", FLOOR_MS = 48 * 3_600_000;
+/** Over this age no step is handed out: a problem above it may be closed by reductions that only the ledger puts together. */
+const STEPS_MS = 1_200_000;
+let DESK_UNION: { base: Stats["solved"]; other: number; solved: Stats["solved"] } | null = null;
 /**
  * (LIVE_COPY) The desk's solved list, never from the ledger (30 Dec 2026: nearly every /api/desk/next answered 503, error 1102: the copy was over
- * 5 minutes old and the request built the ledger): the last copy, whatever its age up to two days. late (over 5 minutes old): what the desk
- * draws is asked of the database once more just before its lease (lib/deskclosed.ts). Null without any: nothing is handed out.
+ * 5 minutes old and the request built the ledger): the newer of the two copies, whatever its age up to two days, with what only the older one
+ * has. late (over 5 minutes old): what the desk draws is asked of the database once more just before its lease (lib/deskclosed.ts). Null
+ * without any: nothing is handed out.
  */
 async function deskSolved(): Promise<DeskSolved | null> {
-  for (const key of [STATS_KEY, FLOOR_KEY]) {
+  const of = async (key: string) => {
     const copy = await keptCopy<Stats>(key, FLOOR_MS, "value").catch(() => null);
-    if (copy && Array.isArray(copy.value?.solved) && copy.value.solved.length) return { solved: copy.value.solved, late: Date.now() - copy.at >= MERGE_TTL };
+    return copy && Array.isArray(copy.value?.solved) && copy.value.solved.length ? { at: copy.at, solved: copy.value.solved } : null;
+  };
+  const [stats, floorAt] = await Promise.all([of(STATS_KEY), floorDate()]);
+  const floor = floorAt > (stats?.at ?? 0) ? await of(FLOOR_KEY) : null;
+  if (!floor && floorAt > (stats?.at ?? 0) && Date.now() - floorAt < FLOOR_MS) return null; // (the newer one is there and cannot be read)
+  const newest = floor ?? stats;
+  if (!newest) return null;
+  const base = newest.solved, other = floor ? stats?.at ?? 0 : floorAt === newest.at ? 0 : floorAt;
+  if (other && (DESK_UNION?.base !== base || DESK_UNION.other !== other)) {
+    const have = solvedIds(base), more = floor ? stats!.solved.filter((s) => !have.has(s.problem_id)) : await floorRows((id) => !have.has(id));
+    if (more) DESK_UNION = { base, other, solved: more.length ? [...base, ...more] : base };
+    else FLOOR_SEEN.at = 0; // (tried again in a minute)
   }
-  return null;
+  const age = Date.now() - newest.at;
+  return { solved: other && DESK_UNION?.base === base ? DESK_UNION.solved : base, late: age >= MERGE_TTL, stepsPaused: age >= STEPS_MS };
+}
+/** The second copy's date, looked at once a minute by an isolate. */
+let FLOOR_SEEN = { at: 0, read: 0 };
+async function floorDate(): Promise<number> {
+  if (Date.now() - FLOOR_SEEN.read >= 60_000) FLOOR_SEEN = { at: Math.max(FLOOR_SEEN.at, await globalCopyAt(FLOOR_KEY)), read: Date.now() };
+  return FLOOR_SEEN.at;
+}
+/** The rows of the second copy that `keep` wants, read a few thousand at a time and never parsed whole beside the other copy; null when unread. */
+const FLOOR_FLIGHT = new Map<string, Flight>();
+function floorRows(keep: (id: string) => boolean): Promise<Stats["solved"] | null> {
+  const running = joinFlight(FLOOR_FLIGHT, "floor", () => floorRows(keep));
+  if (running) return running;
+  const p = readFloorRows(keep).finally(() => { if (FLOOR_FLIGHT.get("floor")?.p === p) FLOOR_FLIGHT.delete("floor"); });
+  FLOOR_FLIGHT.set("floor", { p, at: Date.now() });
+  return p;
+}
+async function readFloorRows(keep: (id: string) => boolean): Promise<Stats["solved"] | null> {
+  try {
+    const bytes = await (cfEnv as unknown as { DESK_KV?: { get(k: string, o: { type: "arrayBuffer"; cacheTtl: number }): Promise<unknown> } }).DESK_KV
+      ?.get(kvJsonKey(FLOOR_KEY), { type: "arrayBuffer", cacheTtl: 30 });
+    if (!(bytes instanceof ArrayBuffer)) return null;
+    const all = new Uint8Array(bytes), text = new TextDecoder(), rows: Stats["solved"] = [];
+    let seen = 0;
+    for (let from = 0; from < all.length;) {
+      let to = Math.min(all.length, from + 262_144);
+      while (to < all.length && all[to - 1] !== 125) to++; // (to the end of a row: "}")
+      for (const m of text.decode(all.subarray(from, to)).matchAll(/\{"problem_id":"([^"\\]+)","polarity":"(\w+)"\}/g)) {
+        seen++;
+        if (keep(m[1])) rows.push({ problem_id: m[1], polarity: m[2] });
+      }
+      from = to;
+    }
+    return seen ? rows : null;
+  } catch (e) { console.error("desk floor", e); return null; }
 }
 /** (the minute job, before anything that may not fit in memory) That copy, as it is and with its date: hourly, or once the statistics are late. */
 async function keepFloor(statsAt: number): Promise<void> {

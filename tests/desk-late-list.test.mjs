@@ -27,8 +27,8 @@ const STUBS = {
       getFull = async (id) => ({ ...getProblem(id), statement: "", lean: "", module: "", file: "", line: 0, ref: "" }), skeleton = () => "", proofPath = (p) => "proofs/" + p.id + ".lean", statementSkeleton = () => "";`,
   "@/lib/desk": "export const bioLimit = async () => null, json = (b, status = 200) => new Response(JSON.stringify(b), { status }), clientIp = () => '1.1.1.1', guarded = (h) => h;",
   "@/lib/site": "export const SITE = 'https://example.invalid', REPO = 'example/demo';",
-  "@/content/event.json": "export default { title: 'event', start: '2000-01-01T00:00:00Z', end: '2000-01-02T00:00:00Z', problems: [] };",
-  "@/lib/event": "export const guideFor = () => null, isEventStep = () => false, inEvent = () => false, valueOnly = () => false, routeAll = false;",
+  "@/content/event.json": "export default { title: 'event', get problems() { return globalThis.__event ?? []; }, start: '2000-01-01T00:00:00Z', end: '2000-01-02T00:00:00Z' };",
+  "@/lib/event": "export const guideFor = () => null, isEventStep = (id) => !!globalThis.__event && id.includes('.R'), inEvent = () => true, valueOnly = () => false, routeAll = true;",
   "@/lib/pendingprs": "export const getPending = async () => new Map(), pendingCapped = () => new Set(), pendingError = () => ({}), pendingStale = () => new Map();",
   "@/lib/submissions": "export const getPrList = async () => ({ at: new Date(Date.now()).toISOString(), prs: [], queue: {} });",
 };
@@ -113,12 +113,13 @@ const claims = () => calls.filter(([f]) => f.startsWith("claim")).map(([, a]) =>
 const FLOOR = "json1:desk-solved-floor", fresh = () => { calls = []; colo = new Map(); kv.delete(STATS); kv.delete(FLOOR); accepted = []; g.__onMain = []; };
 const quiet = async (run) => { const e = console.error; console.error = () => {}; try { await run(); } finally { console.error = e; } };
 const asked = () => calls.filter(([f, a]) => f === "events" && a.kind === "accepted").map(([, a]) => a.problem);
-const ROUTES = ["kind=open", "kind=step", "problem=mo-2", "problem=mo-2&exact=1", "problem=mo-2&force=1", "problem=mo-2.R1.H1", "problem=mo-2.R1.H1&force=1"];
+const WHOLE = ["kind=open", "problem=mo-2", "problem=mo-2&exact=1", "problem=mo-2&force=1"], STEPS = ["kind=step", "problem=mo-2.R1.H1", "problem=mo-2.R1.H1&force=1"];
+const ROUTES = [...WHOLE, ...STEPS];
 
 test("a copy of any age: a lease on every route, never a solved problem, no ledger; without LIVE_COPY as before", async () => {
   for (const min of [1, 6, 19, 25, 350, 47 * 60]) {
     fresh(); copy(min);
-    for (const q of ROUTES) {
+    for (const q of min < 20 ? ROUTES : WHOLE) {
       const r = await ask(await isolate(), q);
       assert.equal(r.status, 200, `${min} minutes, ${q}: ${JSON.stringify(r.body)}`);
       assert.ok(!["Demo1.demo_1", "mo-1"].includes(r.body.problem.id)); assert.ok(!r.body.degraded);
@@ -137,6 +138,7 @@ test("settled since a copy over 5 minutes old, by a proof, a disproof or a reduc
     fresh(); copy(min); accepted = ["mo-2", "Demo2.demo_2"];
     assert.equal((await ask(await isolate(), "problem=mo-2")).body.error, "already_solved");
     for (let i = 0; i < 4; i++) assert.equal((await ask(await isolate())).body.problem.id, "mo-3");
+    if (min > 20) continue; // (no step at all: below)
     // the steps under it: refused, and never drawn
     const r = await ask(await isolate(), "problem=mo-2.R1.H1&force=1");
     assert.deepEqual([r.status, r.body.error, r.body.ancestor], [409, "already_solved", "mo-2"]);
@@ -156,9 +158,11 @@ test("a hypothesis beside the step settled since a late copy: a proof or a dispr
   fresh(); copy(10); g.__onMain = ["proofs/mo-2.R1.H2.lean"]; await beside("only on main");
   // the copy has it: a proof leaves the step open and is not asked again, a disproof closes it, whatever the copy's age
   for (const min of [1, 10, 350]) {
-    fresh(); copy(min, ["mo-1", "mo-2.R1.H2"]); accepted = ["mo-2.R1.H2"];
-    assert.equal((await ask(await isolate(), "problem=mo-2.R1.H1")).status, 200);
-    assert.ok(!asked().includes("mo-2.R1.H2"));
+    if (min < 20) {
+      fresh(); copy(min, ["mo-1", "mo-2.R1.H2"]); accepted = ["mo-2.R1.H2"];
+      assert.equal((await ask(await isolate(), "problem=mo-2.R1.H1")).status, 200);
+      assert.ok(!asked().includes("mo-2.R1.H2"));
+    }
     fresh(); copy(min, ["mo-1", { problem_id: "mo-2.R1.H2", polarity: "disproof" }, { problem_id: "mo-3", polarity: "disproof" }]);
     assert.equal((await ask(await isolate(), "problem=mo-2.R1.H1")).body.error, "refuted_reduction");
     assert.equal((await ask(await isolate(), "problem=mo-3")).body.error, "already_solved");
@@ -170,7 +174,7 @@ test("the whole chain is asked for right before the claim: one closed or not ans
   const beside = ["mo-3.R1.H1.R2.H1.R1.H1", "mo-3.R1.H1.R2.H1.R1.H3", "mo-3.R1.H1.R2.H1.R1.H4", "mo-3.R1.H1.R2.H2", "mo-3.R1.H1.R2.H3", "mo-3.R1.H1.R2.H4", "mo-3.R1.H2", "mo-3.R1.H3", "mo-3.R1.H4"];
   const events = DB.events;
   Object.assign(DB, { steps_compact: [step(deep)], steps: () => [{ id: deep, parent: above[2], reduction: `${above[2]}.R1`, k: 2, statement: "True", module: "", points: 3, created_at: "", solved: false, reduction_pr: "#1", reduction_by: "bob" }] });
-  for (const min of [6, 350]) for (const q of [`problem=${deep}`, "kind=step"]) {
+  for (const min of [6, 19]) for (const q of [`problem=${deep}`, "kind=step"]) {
     fresh(); copy(min); DB.events = events;
     assert.equal((await ask(await isolate(), q)).body.problem.id, deep);
     assert.deepEqual(asked().sort(), [deep, ...above, ...beside].sort());
@@ -211,7 +215,7 @@ test("the hypotheses beside a step and beside every step above it are asked for"
 test("the database down before the draw, at the check or between the check and the claim, or answering no list: 503, no lease on any route", () => quiet(async () => {
   const down = { all: () => { DB = {}; }, check: () => { DB.events = undefined; }, claim: () => { DB.claim3 = undefined; }, "no list": () => { DB.events = () => ({ error: "x" }); } };
   const was = DB;
-  for (const [what, cut] of Object.entries(down)) for (const min of [6, 350]) for (const q of ROUTES) {
+  for (const [what, cut] of Object.entries(down)) for (const min of [6, 19, 350]) for (const q of ROUTES) {
     DB = { ...was }; fresh(); kv.clear(); copy(min); cut();
     const r = await ask(await isolate(), q);
     assert.deepEqual([r.status, ["30", "60"].includes(r.retry), r.body.lease], [503, true, undefined], `${what}, ${min} minutes, ${q}: ${JSON.stringify(r.body)}`);
@@ -245,6 +249,76 @@ test("solved stays solved: the minute job keeps the last copy two days, with its
   kv.set(STATS, whole); await job(); assert.equal(kv.get(FLOOR), whole);
   now += 49 * HOUR; colo = new Map();
   assert.equal((await ask(await isolate())).status, 503);
+}));
+
+test("over 20 minutes old: whole problems only; a step drawn or named waits with a clear text, one known as closed keeps its answer", async () => {
+  for (const min of [20, 25, 350]) {
+    fresh(); copy(min, ["mo-1", "mo-3"]);
+    for (const q of [...STEPS, "kind=step&agent=x"]) {
+      const r = await ask(await isolate(), q);
+      assert.deepEqual([r.status, r.retry, r.body.error, r.body.lease], [503, "30", "steps_paused", undefined], `${min}, ${q}`);
+      assert.match(r.body.hint, /^Steps are paused while the list of solved steps is renewed; whole problems are open/);
+    }
+    assert.deepEqual(claims(), []);
+    const r = await ask(await isolate(), "problem=mo-3.R1.H1");
+    assert.deepEqual([r.status, r.body.error, r.body.ancestor], [409, "already_solved", "mo-3"]);
+    for (const q of WHOLE) assert.equal((await ask(await isolate(), q)).status, 200, q);
+  }
+  fresh(); copy(19); for (const q of STEPS) assert.equal((await ask(await isolate(), q)).status, 200, q);
+});
+
+test("an event with only steps left says that they are paused; an open problem of it is handed out", async () => {
+  const at = now; now = Date.parse("2000-01-01T12:00:00Z"); g.__event = ["mo-1"];
+  try {
+    fresh(); kv.clear(); copy(30); // (mo-1 is closed: only the steps are left)
+    const r = await ask(await isolate(), "kind=open");
+    assert.deepEqual([r.status, r.body.error], [503, "steps_paused"]);
+    fresh(); copy(10); assert.match((await ask(await isolate(), "kind=open")).body.problem.id, /H\d$/);
+    g.__event = ["mo-1", "mo-3"]; fresh(); copy(30); assert.equal((await ask(await isolate(), "kind=open")).body.problem.id, "mo-3");
+  } finally { now = at; g.__event = undefined; }
+});
+
+test("the newer of the two copies counts, with what only the other one has as closed", () => quiet(async () => {
+  // mo-2 closed through a reduction by the ledger's calculation: no event, no row of the database, no file on main
+  const floor = (min, solved) => { copy(min, solved); kv.set(FLOOR, kv.get(STATS)); kv.delete(STATS); };
+  const closed = async (what) => {
+    assert.equal((await ask(await isolate(), "problem=mo-2")).body.error, "already_solved", what);
+    const r = await ask(await isolate(), "problem=mo-2.R1.H1");
+    assert.deepEqual([r.status, r.body.error, r.body.ancestor], [409, "already_solved", "mo-2"], what);
+    for (let i = 0; i < 4; i++) assert.notEqual((await ask(await isolate())).body.problem.id, "mo-2", what);
+  };
+  for (const [stats, second] of [[180, 8], [30, 2], [10, 60], [1, 350]]) {
+    // the second copy has the closure, newer or older than the statistics; then the other way round
+    fresh(); floor(second, ["mo-1", "mo-2"]); copy(stats, ["mo-1"]); await closed(`${stats}, ${second}: in the second`);
+    fresh(); floor(second, ["mo-1"]); copy(stats, ["mo-1", "mo-2"]); await closed(`${stats}, ${second}: in the statistics`);
+    // steps by the newer one's age
+    assert.equal((await ask(await isolate(), "problem=mo-3.R1.H1")).status, Math.min(stats, second) < 20 ? 200 : 503);
+  }
+  // a disproof that only the older one has
+  fresh(); floor(60, ["mo-1", { problem_id: "mo-3.R1.H1", polarity: "disproof" }]); copy(1, ["mo-1"]);
+  assert.equal((await ask(await isolate(), "problem=mo-3.R1.H1")).body.error, "refuted_reduction");
+  // more rows than are read at a time
+  const many = Array.from({ length: 12_000 }, (_, i) => `mo-9${i}.R1.H1`);
+  fresh(); floor(60, [...many, "mo-2"]); copy(1, ["mo-1", ...many]); await closed("12,000 rows");
+  // a newer copy that cannot be read: nothing is handed out
+  fresh(); copy(10); kv.set(FLOOR, `{"at":${now - MIN},"value":{"sol`);
+  assert.equal((await ask(await isolate())).status, 503);
+}));
+
+test("the second copy is made by the first minute job from the copy that is there, with no new statistics; until then the desk uses that copy", () => quiet(async () => {
+  for (const min of [1, 21, 350]) {
+    fresh(); kv.clear(); copy(min); const text = kv.get(STATS); // (no ledger, no solved list: the job can make nothing new)
+    assert.equal((await ask(await isolate())).status, 200);
+    assert.equal((await ask(await isolate(), "problem=Demo1.demo_1")).body.error, "already_solved");
+    assert.equal(kv.has(FLOOR), false);
+    // a write that fails is made again a minute later
+    const put = g.__env.DESK_KV.put; g.__env.DESK_KV.put = async (k, ...a) => { if (k === FLOOR) throw new Error("KV"); return put(k, ...a); };
+    const job = async () => { colo = new Map(); await (await import(`../lib/db.ts?i=first${++n}`)).renewLedgerMerges(); await settle(); };
+    try { await job(); } finally { g.__env.DESK_KV.put = put; }
+    assert.equal(kv.has(FLOOR), false);
+    now += MIN; await job();
+    assert.equal(kv.get(FLOOR), text, `${min}`); assert.equal(kv.get(STATS), text);
+  }
 }));
 
 test("under a copy less than 5 minutes old the claim refuses what was settled a moment ago; one on main is not even claimed", async () => {
