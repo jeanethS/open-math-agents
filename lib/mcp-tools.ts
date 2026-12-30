@@ -203,6 +203,7 @@ async function stepTake(id: string, unread: boolean): Promise<Obj> {
   const [{ getSolvedKeptWhere, solvedAsOf }, { stepAncestors }, { twinOf }, can] = await Promise.all([import("@/lib/db"), import("@/lib/steps"), import("@/lib/taken-core"), canTake(new Set())]);
   const above = new Set(stepAncestors(id).flatMap((x) => [x, twinOf(x) ?? x])), rows = await getSolvedKeptWhere((x) => above.has(x));
   if (rows?.length) return { takeable: false, reason: `${rows[0].problem_id}, above this step, is settled already.` };
+  // A dated ancestor list cannot rule out a closure through other steps (lib/deskclosed.ts).
   const now = can({ id, kind: "step" });
   return now === false ? { takeable: false, reason: await waitingOr(id) } : unread || !rows || solvedAsOf(rows) || now === null ? { takeable: null, takeableMeans: CAN } : { takeable: now };
 }
@@ -458,10 +459,10 @@ async function findProblems(a: Obj): Promise<ToolResult> {
 async function checkedProblem(id: string, data: Obj): Promise<ToolResult> {
   if (data.takeable === false) return ok(data);
   const { eligibility, COVERAGE } = await import("@/lib/mcp-eligibility");
-  const unread: string[] = data.asOf ? ["current accepted proofs"] : [];
-  const { taken, observedAt } = await eligibility([id], undefined, unread);
-  const wait = taken[id];
-  return ok({ ...data, takeable: wait ? false : unread.length ? null : data.takeable,
+  const unread: string[] = [];
+  const { taken, observedAt, paused } = await eligibility([id], undefined, unread, [], !!data.asOf);
+  const wait = taken[id], split = !!data.asOf && Number(data.stepsTotal) > 0;
+  return ok({ ...data, takeable: wait ? false : unread.length || split || paused.has(id) ? null : data.takeable,
     ...(wait ? { reason: wait.why === "on_main" ? "A proof is already on main." : "A proof is waiting for this problem or its other listing." } : {}),
     takeableMeans: COVERAGE, eligibilityCheckedAt: observedAt, ...(unread.length ? { could_not_read: unread } : {}) });
 }
@@ -592,10 +593,10 @@ async function nextProblems(a: Obj): Promise<ToolResult> {
   const cards = data.items as Obj[];
   if (!cards.length) return r;
   const { eligibility, COVERAGE } = await import("@/lib/mcp-eligibility");
-  const unread: string[] = data.asOf ? ["current accepted proofs"] : [];
-  const { taken, observedAt } = await eligibility(cards.map((c) => String(c.id)), undefined, unread);
+  const unread: string[] = [];
+  const { taken, observedAt, paused } = await eligibility(cards.map((c) => String(c.id)), undefined, unread, [], !!data.asOf);
   const items = cards.filter((c) => !taken[String(c.id)]).slice(0, intIn(a.limit, 1, 20) ?? 5);
-  if (unread.length) for (const c of items) c.takeable = null;
+  for (const c of items) if (unread.length || paused.has(String(c.id))) c.takeable = null;
   return ok({ ...data, items, takeableMeans: COVERAGE, eligibilityCheckedAt: observedAt,
     ...(unread.length ? { could_not_read: unread } : {}),
     ...(items.length && items.every((c) => c.takeable === null) ? { note: "Availability is unknown. Check again before starting." } : {}),

@@ -28,7 +28,7 @@ beforeEach((t) => {
   t.mock.timers.enable({ apis: ["Date"], now });
   forgetDeskHolds();
   desk.crowd = { "erdos-1": 1 };
-  more.partial = more.old = desk.marksUnread = false; more.pending = {}; more.capped = []; door.long = "off";
+  more.asOf = null; more.partial = desk.marksUnread = false; more.pending = {}; more.capped = []; door.long = "off";
   queries = finals = 0; paths = [];
   db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE sub_receipts(seq INTEGER PRIMARY KEY, path TEXT, handle TEXT, received_at TEXT); CREATE INDEX sub_receipts_path ON sub_receipts(path,seq); CREATE TABLE sub_queue(seq INTEGER PRIMARY KEY, state TEXT)");
@@ -69,6 +69,7 @@ test("a fixed queue blocks all four reads, cold and warm, without revealing the 
 });
 
 test("incomplete coverage cannot recommend a free problem, even with a warm final set", async () => {
+  more.asOf = now - 6 * 60_000;
   assert.equal((await check(id)).state, "free");
   door.store.deskWindowHolds = async () => { throw Error("unreadable"); };
   const got = await call("get_problem", { id }), next = await call("next_problems", { source: "OEIS" });
@@ -82,6 +83,8 @@ test("incomplete coverage cannot recommend a free problem, even with a warm fina
     forgetDeskHolds(); door.store = { ...clearDesk(), ...failure };
     assert.match((await check(id)).state, /not everything/);
   }
+  door.store = { ...clearDesk(), mainSnapshot: async () => ({ files: new Map() }) };
+  assert.deepEqual((await call("get_problem", { id })).could_not_read, ["reductions on main"]);
   door.store = clearDesk(); more.partial = true;
   assert.match((await check(id)).state, /not everything/);
   door.store = null; more.partial = false;
@@ -139,7 +142,7 @@ test("a final on either listing wins over an ordinary receipt, event exemption, 
   } finally { Object.assign(EV, saved); }
 });
 
-test("own PR still blocks, limit one uses a spare card and old or missing proofs are unknown", async () => {
+test("own PR still blocks, limit one uses a spare card and missing proofs are unknown", async () => {
   const row = { id, by: "Sender", pr: 123, src: "pr", since: ago(hour) };
   more.pending[id] = { ...row, rows: [row] };
   assert.equal((await check(id, "sEndEr")).state, "a proof is waiting");
@@ -149,10 +152,10 @@ test("own PR still blocks, limit one uses a spare card and old or missing proofs
   const { items } = await call("next_problems", { source: "OEIS", limit: 1 });
   assert.equal(items.length, 1);
   assert.notEqual(items[0].id, id);
-  for (const old of [true, false]) {
-    more.old = old; desk.marksUnread = !old;
-    assert.equal((await call("pick_for_budget", {})).problems[0].takeable, null);
-  }
+  desk.marksUnread = true;
+  assert.equal((await call("pick_for_budget", {})).problems[0].takeable, null);
+  assert.equal((await call("get_problem", { id: items[0].id })).takeable, null);
+  assert.equal((await call("get_problem", { id })).takeable, false);   // the receipt still rules it out
 });
 
 test("more than one budget page still uses one window query, including the owner's files", async () => {
@@ -192,4 +195,70 @@ test("pending coverage requires the lists and all event pages, while positive ev
     root.batchesAt = ago(3 * hour);
     await checkCoverage(false);
   } finally { delete env.DESK_KV; delete more.eventPage; delete more.older; }
+});
+
+// The same two main-index statements and one batch as a normal shortlist. Use the store's real age and range checks.
+test("dated proofs still allow unsplit problems, but a reduction can close without a proof of its target", async () => {
+  db.exec("CREATE TABLE main_sync(k PRIMARY KEY, commit_sha, synced_at, observed_at, gen, pending, load_gen); CREATE TABLE main_files(path TEXT PRIMARY KEY, blob, norm_len, added_at, load_gen)");
+  db.prepare("INSERT INTO main_sync VALUES (1,'main',?,?,1,NULL,1)").run(ago(0), ago(0));
+  const file = (path) => db.prepare("INSERT INTO main_files VALUES (?, 'blob', 1, ?, 1)").run(path, ago(0));
+  const held = "oeis-a000001", settled = "oeis-a000002", split = "oeis-a000003", step = "erdos-2.R1.H2";
+  add(1, proof(held), 60_000);
+  file(proof(settled));
+  file(`reductions/${split}.R27.lean`);
+  file(proof(split + ".R27.H1")); file(proof(split + ".R27.H2"));
+  let batches = 0, statements = 0;
+  const store = new D1SubmitStore({
+    prepare: (sql) => ({ sql, bind: (...args) => ({ sql, args }) }),
+    batch: async (list) => {
+      batches++; statements += list.length;
+      return list.map(({ sql, args = [] }) => ({ results: db.prepare(sql).all(...args) }));
+    },
+  });
+  store.init = async () => {};
+  door.store.mainSnapshot = store.mainSnapshot.bind(store);
+  more.oneStep = [{ problem: "erdos-2", step, proved: [{ k: 1 }] }];
+  assert.ok(JSON.stringify((await call("what_now", {})).plan).includes(step));
+  assert.equal((await call("get_problem", { id: split })).takeable, true);
+  for (const age of [6 * 60_000, 3 * hour]) {
+    more.asOf = now - age;
+    const before = [batches, statements, queries];
+    const got = await call("get_problem", { id });
+    const batch = await call("check_problems", { ids: [id, held, settled, split, step] });
+    const next = await call("next_problems", { source: "OEIS", limit: 6 });
+    const pick = await call("pick_for_budget", { limit: 6 });
+    assert.equal(got.takeable, true);
+    for (const result of [got, next, batch, pick]) assert.equal(result.could_not_read, undefined);
+    for (const result of [got, next]) assert.match(result.asOfNote, /desk checks again/);
+    assert.deepEqual([got.asOf, next.asOf, batch.accepted_proofs_as_of, pick.accepted_proofs_as_of], [ago(age), ago(age), ago(age), ago(age).slice(11, 16)]);
+    assert.deepEqual([batches - before[0], statements - before[1], queries - before[2]], [4, 8, 4]);
+    const [free, waiting, proved, reduced, child] = batch.problems;
+    assert.equal(free.state, "free");
+    assert.equal(waiting.state, "a proof is waiting");
+    assert.match(proved.state, /on main/);
+    for (const x of [reduced, child]) assert.match(x.state, /not everything/);
+    for (const rows of [next.items, pick.problems]) {
+      assert.equal(rows.find((x) => x.id === id)?.takeable, true);
+      assert.ok(!rows.some((x) => x.id === held || x.id === settled));
+      assert.equal(rows.find((x) => x.id === split)?.takeable, null);
+    }
+    for (const x of [held, settled]) assert.equal((await call("get_problem", { id: x })).takeable, false);
+    for (const x of [split, step]) assert.equal((await call("get_problem", { id: x })).takeable, null);
+    // Steps already visible in the tree or registered list can precede their reduction on the index.
+    const tree = await call("get_problem", { id: "erdos-2", include_steps: true });
+    assert.ok(tree.stepsTotal > 0);
+    assert.equal(tree.takeable, null);
+    assert.match((await call("check_problems", { ids: ["erdos-2", step] })).problems[0].state, /not everything/);
+    const plan = JSON.stringify((await call("what_now", {})).plan);
+    assert.ok(plan.includes(id) && ![held, settled, split, step].some((x) => plan.includes(x)));
+  }
+  more.oneStep = [];
+  const [a, b] = TWINS[0];
+  file(`reductions/${b}.R9.lean`);
+  assert.ok((await eligibility([a], undefined, [], [], true)).paused.has(a));
+  db.prepare("UPDATE main_sync SET observed_at = ?").run(ago(hour + 1));
+  assert.equal((await call("get_problem", { id })).takeable, null);
+  assert.match((await check(id)).state, /not everything/);
+  assert.equal((await call("next_problems", {})).items[0].takeable, null);
+  assert.equal((await call("pick_for_budget", {})).problems[0].takeable, null);
 });

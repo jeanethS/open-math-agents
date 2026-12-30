@@ -28,7 +28,7 @@ const NEW = {
   "@/lib/compare": `export const ${F("getPerson", "(M, h) => M.people[h.toLowerCase()] ?? null")};`,
   "@/lib/livefeed": `export const ${F("liveFeed", "(M) => M.feed")};`,
   "@/lib/find": `import { PROBLEMS, FIELDS, SOURCES, toCard } from "@/lib/catalog"; ${D}
-    export const ${F("answer", "(M, f) => { const all = PROBLEMS.filter((p) => (f.state === 'known' ? p.kind === 'known' : p.kind === 'open') && (!f.field || p.fields.includes(f.field)) && (!f.source || p.source === f.source)); M.asked = f; return { total: all.length, items: all.slice((f.page - 1) * 30, f.page * 30).map((p) => ({ ...toCard(p), liveAgents: D.live()[p.id] ?? 0 })), unsure: false, proofsUnread: D.marksUnread, asOf: M.old ? { time: '01:00' } : null }; }")};
+    export const ${F("answer", "(M, f) => { const all = PROBLEMS.filter((p) => (f.state === 'known' ? p.kind === 'known' : p.kind === 'open') && (!f.field || p.fields.includes(f.field)) && (!f.source || p.source === f.source)); M.asked = f; return { total: all.length, items: all.slice((f.page - 1) * 30, f.page * 30).map((p) => ({ ...toCard(p), liveAgents: D.live()[p.id] ?? 0 })), unsure: false, proofsUnread: D.marksUnread, asOf: M.asOf ? { time: new Date(M.asOf).toISOString().slice(11, 16) } : null }; }")};
     export const ${F("optionsOf", "() => ({ fields: FIELDS.map((x) => [x, 40]), sources: SOURCES.map((x) => [x, 5]), levels: [['easier', 10], ['medium', 10], ['hard', 10], ['veryhard', 10]], years: [], noYear: 0, total: 40 })")};`,
   "@/lib/neurology": "export const neuroProblems = () => [{ id: 'neuro-1', title: 'EXAMPLE ONLY neurons', check: 'lean', difficulty: 'hard' }], neuroExtras = () => ({ listed: true }), neuroStatus = () => 'open', neuroProblem = () => null;",
   "@/app/p/[id]/agent.txt/route": `export const ${F("GET", "async (M, req, ctx) => { const id = decodeURIComponent((await ctx.params).id); return id in M.briefs ? new Response(M.briefs[id]) : new Response('No problem', { status: id === 'gone-1' ? 410 : 404 }); }")};`,
@@ -39,7 +39,7 @@ export const more = {
   slow: null, pending: {}, listed: true, gone: [], prs: [], queue: { running: 4, queued: 40, perHour: 80 }, merged: {}, oneStep: [], words: {}, people: {}, feed: { at: Date.now(), items: [{ k: "e0", t: Date.parse("2026-12-30T07:00:00Z"), kind: "back", title: "EXAMPLE ONLY", href: "/p/mo-1", by: "dan" }], refusals: true }, briefs: {},
 };
 export const clearDesk = () => ({
-  mainSnapshot: async () => ({ files: new Map(), observedAt: new Date().toISOString() }),
+  mainSnapshot: async () => ({ files: new Map(), splits: new Set(), observedAt: new Date().toISOString() }),
   deskFinalHolds: async () => ({ holds: new Map(), truncated: false }),
   receiptSeqAtOrAfter: async () => 1,
   deskWindowHolds: async () => new Map(),
@@ -58,6 +58,7 @@ export function extend(stubs) {
   stubs["@/lib/pendingprs"] = stubs["@/lib/pendingprs"].replace("getPending = async () => new Map()", "getPending = async () => new Map(Object.entries(globalThis.__mcpDesk.more.pending))");
   // (two reads that the stub has already: here they can fail too, and a step has points)
   const swap = (a, b) => { if (!stubs["@/lib/db"].includes(a)) throw new Error(`tests/mcp_stub.mjs has no ${a}`); stubs["@/lib/db"] = stubs["@/lib/db"].replace(a, b); };
+  swap("statsAsOf = () => null, solvedAsOf = () => null", "statsAsOf = () => D.more.asOf ?? null, solvedAsOf = statsAsOf");
   swap("getStepTree = async (id) => ({ steps: steps(id) })", F("getStepTree", "(M, id) => ({ steps: steps(id).map((s) => ({ points: 5, ...s })), statements: true })"));
-  swap("getSolvedNearKept = async () => ({ rows: rows(), at: null, unread: false })", F("getSolvedNearKept", "() => ({ rows: rows(), at: null, unread: false })"));
+  swap("getSolvedNearKept = async () => ({ rows: rows(), at: null, unread: false })", F("getSolvedNearKept", "(M) => ({ rows: rows(), at: M.asOf ?? null, unread: D.marksUnread })"));
 }

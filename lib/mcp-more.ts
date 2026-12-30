@@ -360,8 +360,12 @@ async function checkProblems(a: Obj): Promise<ToolResult> {
   const beside = [...steps].flatMap((id) => [id, ...stepAncestors(id)]).flatMap((id) => { const s = parseStep(id); return s ? [1, 2, 3, 4].map((k) => `${s.reduction}.H${k}`) : []; });
   const want = new Set([...ids, ...[...above.values()].flat(), ...beside, ...ids.flatMap((id) => twinOf(id) ?? [])]);
   const { eligibility, COVERAGE } = await import("@/lib/mcp-eligibility");
-  const [solved, live, { taken, own, observedAt }, reports, registered] = await Promise.all([soft("accepted proofs", unread, () => getSolvedKeptWhere((id) => want.has(id))), agentsNow(unread),
-    eligibility(ids, a.handle as string | undefined, unread, [...above.values()].flat()), reportsOpen(unread), steps.size ? soft("registered steps", unread, () => getStepsWhere((id) => steps.has(id))) : null]);
+  const proofs = soft("accepted proofs", unread, () => getSolvedKeptWhere((id) => want.has(id)));
+  const proofDate = proofs.then(solvedAsOf);
+  const [solved, live, { taken, own, observedAt, paused }, reports, registered, at] = await Promise.all([
+    proofs, agentsNow(unread), eligibility(ids, a.handle as string | undefined, unread, [...above.values()].flat(), proofDate.then(Boolean)),
+    reportsOpen(unread), steps.size ? soft("registered steps", unread, () => getStepsWhere((id) => steps.has(id))) : null, proofDate,
+  ]);
   const OFF = "not handed out", reported = (t: Target) => !!reports && Object.hasOwn(reports, t.id);   // (the desk leases a reported problem that only needs to be stated)
   const gone = snapshotRefutations(solved ?? []), byId = new Map((registered ?? []).map((s) => [s.id, s]));
   /** Why one that has no proof here and none waiting is not free: what the desk refuses by name (app/api/desk/next) is "not handed out", and only that. Or null. */
@@ -377,7 +381,8 @@ async function checkProblems(a: Obj): Promise<ToolResult> {
     if (t.step && registered && !step) return { state: "not in the list of steps", why: "Copy the id from lts_problem_steps. A step merged a few minutes ago may not be listed yet." };
     return null;
   };
-  if (solved && solvedAsOf(solved)) unread.push("current accepted proofs");
+  // A registered step can precede its reduction in the index. Include its ancestors and their twins.
+  if (at) for (const step of registered ?? []) for (const id of above.get(step.id) ?? []) paused.add(id);
   const blind = unread.some((x) => x !== "agents at work"), rows: Obj[] = [];
   for (const id of ids) {
     const t = all.find((x) => x.id === id)!, s = solved?.find((r) => r.problem_id === id), w = Object.hasOwn(taken, id) ? taken[id] : undefined, stop = refusal(t), outcome = outcomeOf(t.kind, id);
@@ -385,10 +390,10 @@ async function checkProblems(a: Obj): Promise<ToolResult> {
       : w?.why === "on_main" ? { state: "its proof is on main, the credit is not recorded yet" }
       : own.has(id) && (!w || (w.why === "site" && !w.passed)) ? { state: "your own file for it waits for its check", ...own.get(id) }
       : w ? { state: "a proof is waiting", by: w.by ?? null, since: w.since, ...(w.pr ? { pr: `${REPO_URL}/pull/${w.pr}` } : {}), check_passed: w.passed ?? null }
-      : stop ?? { state: blind ? "nothing found, but not everything was read" : "free", ...(reported(t) ? { note: "Someone reported a solution published elsewhere. It is not confirmed. lts_prior_work gives the link." } : stopped.claimNote(getProblem(t.root)?.claim)) };
+      : stop ?? { state: blind || paused.has(id) ? "nothing found, but not everything was read" : "free", ...(reported(t) ? { note: "Someone reported a solution published elsewhere. It is not confirmed. lts_prior_work gives the link." } : stopped.claimNote(getProblem(t.root)?.claim)) };
     rows.push({ id, title: clip(t.title, 80), ...state, agents: live ? live.get(id) ?? 0 : null });
   }
-  return whole({ checked: rows.length, accepted_proofs_as_of: solved ? iso(solvedAsOf(solved)) ?? RECENT : null, ...(none.length ? { not_found: none.map((x) => clip(x, 80)) } : {}) }, "problems", rows,
+  return whole({ checked: rows.length, accepted_proofs_as_of: solved ? iso(at) ?? RECENT : null, ...(none.length ? { not_found: none.map((x) => clip(x, 80)) } : {}) }, "problems", rows,
     { eligibility_checked_at: observedAt, note: `${COVERAGE} agents: those that checked in during the last 15 minutes.`, ...unreadOf(unread) });
 }
 
@@ -426,16 +431,15 @@ async function pickForBudget(a: Obj): Promise<ToolResult> {
     if (!r.items.length || seen >= total) break;
   }
   const { eligibility, COVERAGE } = await import("@/lib/mcp-eligibility");
-  if (asOf) unread.push("current accepted proofs");
-  const { taken, own, observedAt } = await eligibility([...candidates.keys()], a.handle as string | undefined, unread);
+  const { taken, own, observedAt, paused } = await eligibility([...candidates.keys()], a.handle as string | undefined, unread, [], !!asOf);
   const yours = [...own.keys()];
-  const rows = [...candidates].flatMap(([id, card]) => taken[id] || own.has(id) ? [] : [{ ...card, takeable: unsure || unread.length ? null : true }]);
+  const rows = [...candidates].flatMap(([id, card]) => taken[id] || own.has(id) ? [] : [{ ...card, takeable: unsure || unread.length || paused.has(id) ? null : true }]).slice(0, want);
   return whole({
     eligibility_checked_at: observedAt, takeable_means: COVERAGE, level, level_means: "Harder than about that % of the catalogue. An estimate.",
     ...(a.level === undefined && (a.minutes !== undefined || a.tokens !== undefined) ? { budget_note: "A rule of thumb: under 1 hour or 500,000 tokens, easier; under 4 hours or 3 million, medium; under 12 hours or 20 million, hard. The site has no measured time for a problem and cannot see your quota." } : {}),
     ...(field !== a.field ? { field_used: field } : {}), ...(source !== a.source ? { source_used: source } : {}), matching: total, ...(asOf ? { accepted_proofs_as_of: asOf } : {}), ...(unsure ? { unsure: "Reports of solutions elsewhere could not be read: one of these may be reported." } : {}),
     ...(rows.length ? {} : { hint: seen < total || candidates.size ? "No match in this shortlist. Lower min_points, or name a field or source." : "Nothing free matches. Try another level, a lower min_points, or known true." }),
-  }, "problems", rows.slice(0, want), { ...(rows.some((r) => r.takeable) ? { next_step: "Read lts_problem_notes and lts_prior_work of one, then take it." } : {}), ...(yours.length ? { left_out_as_yours_waits: yours.slice(0, 10) } : {}), ...(notRead ? { left_out_statement_not_read: notRead, left_out_statement_not_read_means: "Nobody has read their Lean statement against its source yet, so they are not proposed. One can still be taken by name." } : {}), ...(a.handle ? {} : { note: "Without handle, the check cannot distinguish your files from other people's." }), ...unreadOf(unread) });
+  }, "problems", rows, { ...(rows.some((r) => r.takeable) ? { next_step: "Read lts_problem_notes and lts_prior_work of one, then take it." } : {}), ...(yours.length ? { left_out_as_yours_waits: yours.slice(0, 10) } : {}), ...(notRead ? { left_out_statement_not_read: notRead, left_out_statement_not_read_means: "Nobody has read their Lean statement against its source yet, so they are not proposed. One can still be taken by name." } : {}), ...(a.handle ? {} : { note: "Without handle, the check cannot distinguish your files from other people's." }), ...unreadOf(unread) });
 }
 
 const byNumber = new Intl.Collator("en", { numeric: true });
@@ -473,8 +477,14 @@ async function almostDone(): Promise<ToolResult> {
   const rows = await oneStepNow();
   if (!rows) return wait("One of the lists this needs cannot be read.");
   const unread: string[] = [], can = await (await import("@/lib/mcp-tools")).canTake(new Set()), taken = rows.length ? await takenOf(rows.map((r) => r.step).slice(0, 100), undefined, unread) : {};
-  return whole({ found: rows.length, accepted_proofs_as_of: iso(solvedAsOf(rows)) ?? RECENT, ...(rows.length ? {} : { hint: "No open problem has exactly one step left now." }) }, "problems",
-    await Promise.all(rows.map(async (r) => ({ problem: r.problem, title: await titled(r.problem), last_step: r.step, takeable: Object.hasOwn(taken, r.step) ? false : unread.length ? null : can({ id: r.step, kind: "step" }), split_by: r.by, since: r.since, proved_steps: r.proved.length }))),
+  // whatNow must not propose a last step while the solved list is late (lib/deskclosed.ts).
+  const at = solvedAsOf(rows);
+  const available = (id: string) => {
+    const offered = Object.hasOwn(taken, id) ? false : unread.length ? null : can({ id, kind: "step" });
+    return offered && at ? null : offered;
+  };
+  return whole({ found: rows.length, accepted_proofs_as_of: iso(at) ?? RECENT, ...(rows.length ? {} : { hint: "No open problem has exactly one step left now." }) }, "problems",
+    await Promise.all(rows.map(async (r) => ({ problem: r.problem, title: await titled(r.problem), last_step: r.step, takeable: available(r.step), split_by: r.by, since: r.since, proved_steps: r.proved.length }))),
     { note: "The last step is often the hard one. Read lts_problem_notes of the step and of the problem first. takeable: whether the desk hands out the last step now (null: not known). It is what the lists say: the desk decides when you take it, and for a short while it can answer steps_paused (ask again after 30 seconds).", ...unreadOf(unread) });
 }
 
