@@ -16,7 +16,10 @@ steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["batch"]["steps"]; ids = [s.ge
 r = s["co_rest"]; assert ids.index("co_rest") == ids.index("co1") - 1 and r["continue-on-error"] is True and r["if"] == "${{ (vars.BATCH_REST_TOOLS || '1') != '0' && env.OMA_MIRROR_URL == '' }}"
 assert s["co1"]["if"] == "${{ steps.co_rest.outcome != 'success' }}" and s["co2"]["if"] == "${{ steps.co1.outcome == 'failure' }}"
 assert "git " not in r["run"].replace("git blob", "").replace("git/blobs", "") and r["env"] == {"GH_TOKEN": "${{ github.token }}"}
-open(sys.argv[2] + "/step.sh", "w").write(r["run"])
+# Keep the sleep call valid, but record its argument between requests instead of waiting 110 seconds.
+assert r["run"].count("time.sleep") == 1 and "time.sleep(wait)" in r["run"]
+record = 'with open(work.parent / "gh.calls", "a") as log: time.sleep(0); print("sleep", repr(wait), file=log)'
+open(sys.argv[2] + "/step.sh", "w").write(r["run"].replace("time.sleep(wait)", record))
 PY
 R=$T/repo; git init -q -b main "$R"; mkdir -p "$R/tools/sub/deep" "$R/data" "$R/.github/workflows" "$R/other"
 echo 'echo hi' > "$R/tools/a.sh"; chmod +x "$R/tools/a.sh"; echo 'x = 1' > "$R/tools/sub/deep/b.py"; printf '\x00\x01\xff' > "$R/data/bin.dat"
@@ -53,19 +56,30 @@ if args[1] == "graphql":
 sys.exit(2)
 PY
 chmod +x "$T/bin/gh"
-run() { rm -rf "$T/ws" "$T/rt" "$T/gh.calls"; mkdir -p "$T/ws/tools" "$T/rt"; echo old > "$T/ws/tools/old"; RC=0
-  (cd "$T/ws" && PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_WORKSPACE="$T/ws" RUNNER_TEMP="$T/rt" GH_TOKEN=secret-token bash -e "$T/step.sh") > "$T/out" 2>&1 || RC=$?; }
+mkdir -p "$T/before/tools" && echo old > "$T/before/tools/old" || exit 1
+unchanged() { diff -r --no-dereference "$T/before" "$T/ws" > /dev/null; }
+run() { rm -rf "$T/ws" "$T/rt" "$T/gh.calls"; mkdir -p "$T/rt"; cp -R "$T/before" "$T/ws" || exit 1; RC=0
+  (cd "$T/ws" && PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_WORKSPACE="$T/ws" RUNNER_TEMP="$T/rt" GH_TOKEN=secret-token bash -e "$T/step.sh") > "$T/out" 2>&1 || RC=$?
+  ! grep -q secret-token "$T/out" || fail "the token in the log"
+  if [[ ! -e $T/down ]] && grep -q '^sleep ' "$T/gh.calls"; then fail "unexpected API backoff"; fi
+}
 same() { local d; for d in tools data .github; do diff -r --no-dereference "$R/$d" "$T/ws/$d" > /dev/null || return 1; done; }
 run; (( RC == 0 )) && same && [[ -x $T/ws/tools/a.sh && ! -x $T/ws/data/c.json && -L $T/ws/.github/link && ! -e $T/ws/other && ! -e $T/ws/tools/old && ! -e $T/rt/oma-rest-tools ]] && grep -q "files of main $C" "$T/out" || fail "a read ($RC $(cat "$T/out"))"
 grep -q "git/blobs/$(git -C "$R" rev-parse HEAD:data/bin.dat)" "$T/gh.calls" || fail "the binary file not read as its raw blob"
 touch "$T/badtext"; run; (( RC == 0 )) && same || fail "a text that is not its blob: the raw blob ($RC $(cat "$T/out"))"; rm "$T/badtext"
 echo on > "$R/.github/batch-map-rest-main"; git -C "$R" add -A; git -C "$R" commit -qm switch
-run; (( RC != 0 )) && [[ -f $T/ws/tools/old && ! -e $T/ws/.github ]] && grep -q 'batch-map-rest-main is on main' "$T/out" || fail "batch-map-rest-main on main: the checkouts, not REST ($RC $(cat "$T/out"))"
+run; (( RC != 0 )) && unchanged && grep -q 'batch-map-rest-main is on main' "$T/out" || fail "batch-map-rest-main on main: the checkouts, not REST ($RC $(cat "$T/out"))"
 git -C "$R" rm -q .github/batch-map-rest-main; git -C "$R" commit -qm off
 for bad in "nodir:tools/sub/deep" "nodir:.github" "badblob:" "down:"; do
   k=${bad%%:*}; echo "${bad#*:}" > "$T/$k"; [[ $k == badblob ]] && touch "$T/badtext"
-  run; (( RC != 0 )) && [[ -f $T/ws/tools/old && ! -e $T/ws/data && ! -e $T/ws/.github ]] || fail "$bad: not all or none ($RC $(ls -R "$T/ws"))"
+  run; (( RC != 0 )) && unchanged || fail "$bad: not all or none ($RC $(ls -R "$T/ws"))"
+  if [[ $k == down ]]; then
+    main='api repos/o/r/commits/main --jq {sha: .sha}'
+    want=$(printf '%s\n' "$main" 'sleep 5' "$main" 'sleep 15' "$main" 'sleep 30' "$main" 'sleep 60' "$main")
+    [[ $(cat "$T/gh.calls") == "$want" ]] || fail "expected five main reads with backoff of 5, 15, 30 and 60 seconds"
+    (( RC == 1 )) && [[ $(<"$T/out") == 'batch-pr: main could not be read from the GitHub API (no git): the checkouts follow' ]] ||
+      fail "API outage did not reach checkout fallback ($RC)"
+  fi
   rm -f "$T/$k" "$T/badtext"
 done
-! grep -q secret-token "$T/out" || fail "the token in the log"
 (( FAILS == 0 )) && echo "test_batch_rest_tools: all passed" || { echo "test_batch_rest_tools: $FAILS failure(s)"; exit 1; }
