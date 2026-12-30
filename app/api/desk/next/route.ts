@@ -610,6 +610,14 @@ async function handle(req: Request, trace: Trace) {
   const take = async (id: string, points: number, redraws = false): Promise<Awaited<ReturnType<typeof claimTeam>> & { degraded?: true; deadEnds?: TeamNote[] }> => {
     // no claim once the request's time is up: the client may be gone, and its lease would count towards its cap
     if (Date.now() >= trace.until) throw new DeskUnknown("time");
+    // Listed twice (lib/taken-core.ts): a proof of the other listing settles this one, whatever the list's age, asked for by
+    // name or drawn, with force=1 and shorter=1 too (nothing of this listing is there to be made shorter).
+    const other = twinOf(id);
+    if (other) {
+      const main = solved.has(other) ? null : await namedOnMain(other);
+      if (solved.has(other) || main?.has(other)) return { error: "already_solved", boardOn: false };
+      if (!main && !deskFailOpen()) throw new DeskUnknown("main");
+    }
     if (late()) {
       if (STEP_RE.test(id)) throw new DeskUnknown("steps");
       const now = await freshCheck(id, trace.until);

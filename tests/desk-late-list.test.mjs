@@ -21,7 +21,7 @@ const STUBS = {
   "@/lib/flags": "export const BIOLOGY_ENABLED = false, PHYSICS_ENABLED = false, CS_ENABLED = false, CHEMISTRY_ENABLED = false;",
   "@/lib/mainindex": "export const freshMainSnapshot = async (_s, paths) => (globalThis.__reading?.(), globalThis.__onMain) && ({ files: new Set(paths.filter((p) => globalThis.__onMain.includes(p))) });",
   "@/lib/submitenv": `export const submitStore = () => ({ initialized: true, deskFinalHolds: async () => ({ holds: new Map(), truncated: false }), receiptSeqAtOrAfter: async () => 1,
-    deskWindowHolds: async () => new Map(), mainSplit: async (ids) => (globalThis.__splitting?.(ids), globalThis.__split && ids.filter((x) => globalThis.__split.includes(x))), deskLongHoldRows: async () => ({ rows: [], truncated: false }) }), submitLive = async () => true, deskFailOpen = () => false,
+    deskWindowHolds: async () => new Map(), mainSplit: async (ids, _now, max) => (globalThis.__splitting?.(ids), (globalThis.__indexAge ?? 0) <= max && globalThis.__split && ids.filter((x) => globalThis.__split.includes(x))), deskLongHoldRows: async () => ({ rows: [], truncated: false }) }), submitLive = async () => true, deskFailOpen = () => false,
     siteHoldLong = () => "off", deskLineage = () => "on", forceSkipsOnMain = () => false, deskLeaseExclusive = () => "off";`,
   "@/lib/acceptholds": "export const acceptHolds = async () => true;",
   "@/lib/catalog": `const P = (id) => ({ id, decl: id, title: id, kind: "open", source: "test", difficulty: 30, fields: [], fame: 1 });
@@ -160,6 +160,27 @@ test("Vaughn's cases: at 1,200 s and at exactly 300 s a problem closed through a
     set(); await paused("problem=mo-2", where); await paused("problem=mo-2.R1.H1", where); await paused("problem=mo-2.R1.H1&force=1", where); await paused("kind=step", where);
     for (let i = 0; i < 12; i++) { set(); assert.ok(["Demo2.demo_2", "mo-4"].includes((await ask(await isolate())).body.problem.id)); assert.ok(!claims().some((id) => /^mo-[23]/.test(id))); }
   }
+});
+
+test("listed twice: proved under the other listing, in the list or only on main, it is not handed out at any age, by name, force=1 or shorter=1", async () => {
+  const a = "oeis-a338060", b = twinOf(a);
+  for (const min of [1, 4, 5, 11, 20, 350]) for (const where of ["list", "main", "both"]) for (const q of ["", "&force=1", "&shorter=1", "&exact=1"]) {
+    fresh(); copy(min, ["Demo1.demo_1", "mo-1", ...(where === "main" ? [] : [b])]); if (where !== "list") g.__onMain = [`proofs/${b}.lean`];
+    const r = await ask(await isolate(), `problem=${a}${q}`), what = `${min} minutes, ${where}, ${q}: ${JSON.stringify(r.body)}`;
+    assert.deepEqual([r.status, r.body.error, r.body.lease, claims().length], [409, "already_solved", undefined, 0], what);
+  }
+  // open under both listings: handed out, as any other
+  for (const min of [1, 11]) { fresh(); copy(min); const r = await ask(await isolate(), `problem=${a}`); assert.equal(r.status, 200, JSON.stringify(r.body)); }
+});
+
+test("a late list and an index of main over 5 minutes old: 503, no claim (a reduction merged since is not seen); at 5 minutes a lease; under a fresh list the index's age changes nothing", async () => {
+  try {
+    for (const [min, sec, status] of [[11, 301, 503], [11, 3000, 503], [11, 300, 200], [5, 301, 503], [4, 3000, 200]]) for (const q of ["kind=open", "problem=mo-4"]) {
+      fresh(); copy(min); g.__indexAge = sec * 1000;
+      const r = await ask(await isolate(), q);
+      assert.deepEqual([r.status, !!r.body.lease, claims().length], [status, status === 200, status === 200 ? 1 : 0], `${min} minutes, index ${sec} s, ${q}: ${JSON.stringify(r.body)}`);
+    }
+  } finally { g.__indexAge = undefined; }
 });
 
 test("a reduction only on main, only in the database, or of the twin listing: not handed out; the draw leaves out those on main by one read", async () => {
