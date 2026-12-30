@@ -382,11 +382,17 @@ async function handle(req: Request, trace: Trace) {
   }
 
   // A biology request reads nothing of the mathematics desk: its live map is the biology desk's (lib/db.ts, its own
-  // database once bound), and neither the solved list (getStats merges the whole credit ledger: seconds of CPU on a cold
-  // instance) nor the pending proofs apply to it (a biology problem's status comes from the biology repository).
+  // database once bound), and neither the solved list nor the pending proofs apply to it.
   const [live, stats, pending] = bioReq
     ? [await getLiveMap("bio"), NO_STATS, new Map() as Awaited<ReturnType<typeof getPending>>]
-    : await Promise.all([getLiveMap(), getStats(), getPending()]);
+    : await Promise.all([getLiveMap(), getStats("desk"), getPending()]);
+  if (!stats) {
+    return new Response(JSON.stringify({
+      error: "desk_unavailable", hint: "The desk cannot check the current solved list. Try again in 30 seconds.",
+    }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*", "Retry-After": "30" } });
+  }
+  // The pending list, queue checks and selection can take the copy past its deadline. Never start a claim then.
+  const validUntil = "validUntil" in stats ? stats.validUntil ?? Infinity : Infinity;
   const solved = solvedIds(stats.solved);
   const refuted = snapshotRefutations(stats.solved);
   const blocked = (step: Pick<Step, "id" | "blocked">) => step.blocked || stepOnRefutedBranch(step.id, refuted);
@@ -591,7 +597,7 @@ async function handle(req: Request, trace: Trace) {
   // only when the solved list is known (cached stats): without it the desk answers 503 as before.
   const take = async (id: string, points: number): Promise<Awaited<ReturnType<typeof claimTeam>> & { degraded?: true; deadEnds?: TeamNote[] }> => {
     // no claim once the request's time is up: the client may be gone, and its lease would count towards its cap
-    if (Date.now() >= trace.until) throw new DeskUnknown("time");
+    if (Date.now() >= Math.min(trace.until, validUntil)) throw new DeskUnknown("time");
     trace.claims++;
     try {
       const r = await claimTeam(id, handleName, agent, hashIp(clientIp(req)), points);
@@ -607,8 +613,10 @@ async function handle(req: Request, trace: Trace) {
       // without the solved list a degraded handout could be a solved problem; a biology problem's status is the
       // catalogue's (checked above), so biology degrades without it
       if (!dbDown(e) || (solved.size === 0 && !bioReq)) throw e;
+      if (Date.now() >= validUntil) throw new DeskUnknown("time");
+      const lease = offlineLease();
       await countHandout(id);
-      return { lease: offlineLease(), degraded: true, boardOn: false };
+      return { lease, degraded: true, boardOn: false };
     }
   };
 

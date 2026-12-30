@@ -129,20 +129,35 @@ async function listedShard(store: KV, shardKey: string, want: string): Promise<S
 }
 
 /** Every entry, a few shards at a time and none kept: for a run that needs a part of the ledger only (lib/slicesmake.ts). The union is
- * readLedger's: both families have a pull request in the shard of the same number. Throws when a listed shard cannot be read. */
-export async function* ledgerInParts(): AsyncGenerator<LedgerEntry[]> {
+ * readLedger's: both families have a pull request in the shard of the same number. Throws when a listed shard cannot be read.
+ * For handouts, also refuse missing manifests, stale versions, incomplete counts and misplaced entries. */
+export async function* ledgerInParts(strict = false): AsyncGenerator<LedgerEntry[]> {
   const store = kv();
   if (!store) throw new Error("no store");
   const families = await Promise.all(([[LEDGER_BACKFILL_META, backfillShardKey], [LEDGER_META, ledgerShardKey]] as const).map(async ([metaKey, key]) => {
     const meta = (await store.get(metaKey, { type: "json", cacheTtl: 60 })) as LedgerMeta | null;
-    return { key, meta, listed: new Set(listedShards(meta)), all: new Set([...listedShards(meta), ...unlistedShards(meta)]) };
+    const listed = listedShards(meta);
+    if (strict && (!meta || meta.v !== 1 || !meta.shards || typeof meta.shards !== "object" || Array.isArray(meta.shards) ||
+      listed.length !== Object.keys(meta.shards).length || listed.some((k) => {
+        const s = meta.shards[k];
+        return typeof s?.v !== "string" || !s.v || !Number.isInteger(s.n) || s.n <= 0 || s.n > LEDGER_SHARD;
+      }) ||
+      listed.reduce((n, k) => n + meta.shards[k].n, 0) !== meta.count)) throw new Error("ledger manifest");
+    return { key, meta, listed: new Set(listed), all: new Set([...listed, ...unlistedShards(meta)]) };
   }));
   const numbers = [...new Set(families.flatMap((f) => [...f.all]))].sort((a, b) => a - b), AT_ONCE = 6;
   const read = async (f: (typeof families)[number], k: number): Promise<LedgerEntry[]> => {
     if (!f.all.has(k)) return [];
-    if (!f.listed.has(k)) return asShard(await store.get(f.key(k), { type: "json", cacheTtl: 60 }))?.list ?? [];
-    const got = await listedShard(store, f.key(k), String(f.meta?.shards?.[k]?.v));
-    if (!got) throw new Error(`ledger shard ${f.key(k)}`);
+    const listed = f.listed.has(k), want = f.meta?.shards[k];
+    const raw = listed ? await listedShard(store, f.key(k), String(want?.v)) : await store.get(f.key(k), { type: "json", cacheTtl: 60 });
+    const got = asShard(raw);
+    if (!got) {
+      if (listed || (strict && raw !== null)) throw new Error(`ledger shard ${f.key(k)}`);
+      return [];
+    }
+    if (strict && ((want && (got.v !== want.v || got.list.length !== want.n)) ||
+      got.list.some((e) => !Number.isSafeInteger(e.pr) || e.pr <= 0 || Math.floor(e.pr / LEDGER_SHARD) !== k) ||
+      new Set(got.list.map((e) => e.pr)).size !== got.list.length)) throw new Error("incomplete ledger shard");
     return got.list;
   };
   for (let i = 0; i < numbers.length; i += AT_ONCE) {

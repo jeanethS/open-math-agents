@@ -262,7 +262,7 @@ export function stepFacts(row: StepRow | StepFacts): StepFacts {
   return { id, points: row[1], reduction: m ? `${m[1]}.R${m[2]}` : "", parent: m?.[1] ?? "", k: m ? Number(m[3]) : 0 };
 }
 
-export function ledgerStepIndex(rows: readonly (StepRow | StepFacts)[]) {
+export function ledgerStepIndex(rows: Iterable<StepRow | StepFacts>) {
   const index = new Map<string, { points: number; reduction: string }>();
   for (const row of rows) {
     const { id, points, reduction } = stepFacts(row);

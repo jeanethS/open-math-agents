@@ -471,6 +471,13 @@ export default {
     } catch (e) {
       console.error({ event: "owner_trail_error", error: String(e).slice(0, 300) });
     }
+    // Finish the handout list before work that can exhaust the isolate's memory.
+    try {
+      const { renewDeskStats } = await import("../lib/db");
+      await renewDeskStats();
+    } catch {
+      console.error({ event: "desk_stats_error" });
+    }
     // The rankings, the labs report and the badges (lib/tablesmake.ts), about one minute in ten: after the steps above, so that a
     // run cut off here does not cost them their minute, and never in the same run as the merges below, whose memory and time left
     // nothing for them (24 Dec 2026).

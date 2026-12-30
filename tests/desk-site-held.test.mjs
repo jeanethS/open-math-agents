@@ -70,8 +70,10 @@ const STUBS = {
     // lib/norepeat.ts: what the handle released lately and the stale problems (null: none, the choice as before)
     export const getNoRepeat = async (handle) => { const n = globalThis.__deskStub.norepeat; globalThis.__deskStub.norepeatAsked = [...(globalThis.__deskStub.norepeatAsked ?? []), handle];
       return n ? { released: new Set(n.released ?? []), stale: new Set(n.stale ?? []) } : null; };
-    export const getStats = async () => { const d = globalThis.__deskStub.statsDelay; if (d) await new Promise((r) => setTimeout(r, d));
-      return { solved: globalThis.__deskStub.solved }; };
+    export const getStats = async (mode) => {
+      if (mode === "desk" && globalThis.__deskStub.missingStats) return null;
+      const d = globalThis.__deskStub.statsDelay; if (d) await new Promise((r) => setTimeout(r, d));
+      return { solved: globalThis.__deskStub.solved, validUntil: globalThis.__deskStub.validUntil }; };
     export const getSteps = async (id) => [step(${JSON.stringify(A)}), step(${JSON.stringify(B)})].concat(globalThis.__deskStub.moreSteps ?? []).filter((s) => !id || s.id === id);
     export const getStepRows = async () => getSteps();`,
   "@/lib/team": `export const getFeed = async () => ({ team: [], notes: [] }), deadEnds = async () => { const d = globalThis.__deskStub.deadEndsDelay; if (d) await new Promise((r) => setTimeout(r, d)); return []; };
@@ -120,7 +122,7 @@ const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
 // queue: id -> its earliest outstanding receipt; every other knob back to its default
 const reset = (queue = {}, extra = {}) => {
   forgetOnMain(); forgetDeskHolds();
-  state.onMain = []; state.live = true; state.queueDown = false; state.queueHang = false; state.capped = []; state.queueReads = 0; state.failOpen = false; state.statsDelay = 0; state.truncated = false;
+  state.onMain = []; state.live = true; state.queueDown = false; state.queueHang = false; state.capped = []; state.queueReads = 0; state.failOpen = false; state.statsDelay = 0; state.missingStats = false; state.validUntil = undefined; state.truncated = false;
   state.queueDelay = 0; state.indexDelay = 0; state.indexDown = false; state.moreSteps = []; state.acc = true; state.accHang = false; state.crowd = undefined; state.event = undefined;
   state.claims = []; state.claimDelay = 0; state.heldClaims = 0; state.deadEndsDelay = 0; state.detailDelay = 0;
   state.longHold = "off"; state.longRows = []; state.longHang = false; state.uninit = false; state.longReads = 0; state.background = 0;
@@ -547,4 +549,17 @@ test("reset() puts every knob back: a delay or a list of steps of one test never
   reset({}, { queueDelay: 5, indexDelay: 5, moreSteps: [1] });
   reset();
   assert.deepEqual([state.queueDelay, state.indexDelay, state.moreSteps], [0, 0, []]);
+});
+
+test("no solved list means a retry and zero claims, including named and forced shorter work", async () => {
+  reset({}, { missingStats: true });
+  const results = await Promise.all(["", "kind=step", `problem=${STEP_A}`, `problem=${A}&force=1&shorter=1`].map(ask));
+  for (const r of results) assert.deepEqual([r.status, r.body.error, r.retryAfter], [503, "desk_unavailable", "30"]);
+  assert.deepEqual(state.claims, []);
+});
+
+test("a solved list that expires during selection cannot authorize a claim", async () => {
+  reset({}, { validUntil: Date.now() });
+  const r = await ask(`problem=${A}&force=1&shorter=1`);
+  assert.deepEqual([r.status, r.retryAfter, state.claims.length], [503, "30", 0]);
 });

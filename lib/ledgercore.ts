@@ -130,48 +130,20 @@ export type EscrowRow = [string, number, 0 | 1, string];
 
 export type Lookup = (id: string) => { difficulty: number; kind: Kind; fame?: number; prize?: string | null; forumPosts?: number; was?: { kind: Kind; fame?: number; until: string } | null } | undefined;
 
-/**
- * Credits from the ledger alone, in merge order, as the verdict route and the database give them:
- *  - proofs/<id>.lean: a catalogue problem (a merged statement makes an unformalized problem provable) or a known step;
- *    pointsFor(difficulty, kind), or the step's points; the earliest merge is the first solve, a later proof gets no
- *    points; a closed step may close its parent (oma_verdict2): credited to the reduction's author, points
- *    max(1, sum of the steps' points / 10), the step solvers as contributors;
- *  - reductions/<target>.R<n>.lean: 2 to 4 hypotheses, at most 3 reductions per target (oma_register_reduction), each
- *    step worth max(1, the target's points / n), the database's figure when it has the step;
- *  - statements/<id>.lean and shorter proofs: no points, shown in the person's history;
- *  - physics: the credits of physicsCredits (content/physics/results.json), after the mathematics ones and apart from
- *    them (ids physics:<id>, never a catalogue or step id): they change no mathematics credit. The credits of csCredits
- *    (content/cs/results.json, ids cs:<id>) come in the same list and follow the same rules.
- */
-export function computeWorld(
-  entries: LedgerEntry[], problem: Lookup, dbSteps: Map<string, { points: number; reduction: string }>, repo: string, escrowFrom = ESCROW_FROM,
-  physics: Credit[] = [], compensation: CompensationRecord[] = [], settledFrom = SETTLED_ZERO_FROM,
-): World {
-  const sorted = [...entries].sort((a, b) => (a.merged_at < b.merged_at ? -1 : a.merged_at > b.merged_at ? 1 : a.pr - b.pr));
-  const url = (n: number) => `https://github.com/${repo}/pull/${n}`;
+/** The same acceptance and ascent for points and desk eligibility. Only a full World records histories and later proofs. */
+function replay(
+  entries: LedgerEntry[], problem: Lookup, dbSteps: Map<string, LStep>, repo: string, settledFrom: number,
+  history?: { ids: Set<string>; credit: (c: Credit) => void; event: (handle: string, kind: string, id: string, detail: string, at: string, pr: string) => void },
+) {
+  // The desk owns its input. Consume each entry as we go so the reductions and firsts can take its space.
+  const sorted = (history ? [...entries] : entries).sort((a, b) => (a.merged_at < b.merged_at ? -1 : a.merged_at > b.merged_at ? 1 : a.pr - b.pr)).reverse();
+  // For the desk only the normalized PR key (prKey) matters, including the #closed suffix for reductions.
+  const url = (n: number) => history ? `https://github.com/${repo}/pull/${n}` : String(n);
   const formalized = new Set<string>();
   const steps = new Map<string, LStep>();
   const reductions = new Map<string, LReduction>();
   const perTarget = new Map<string, number>();
   const firsts = new Map<string, Credit>();
-  const credits: Credit[] = [];
-  const byHandle = new Map<string, Credit[]>();
-  const events = new Map<string, LEvent[]>();
-  const ids = new Set<string>();
-  let evId = 0;
-  const event = (handle: string, kind: string, problem_id: string, detail: string, created_at: string, pr: string) => {
-    const k = handle.toLowerCase();
-    const list = events.get(k) ?? [];
-    list.push({ id: -++evId, kind, problem_id, detail, created_at, handle, pr });
-    events.set(k, list);
-  };
-  const credit = (c: Credit) => {
-    credits.push(c);
-    const k = c.handle.toLowerCase();
-    const list = byHandle.get(k) ?? [];
-    list.push(c);
-    byHandle.set(k, list);
-  };
   const kindOf = (id: string): Kind | null => {
     const p = problem(id);
     if (!p) return null;
@@ -179,7 +151,7 @@ export function computeWorld(
   };
   const targetPoints = (id: string, at?: string): number | null => {
     const p = problem(id);
-    if (p) return pointsOf({ ...p, id, kind: kindOf(id)! }, at);
+    if (p) return history ? pointsOf({ ...p, id, kind: kindOf(id)! }, at) : 0;
     return dbSteps.get(id)?.points ?? steps.get(id)?.points ?? null;
   };
   // Historical reductions may lack a hypothesis count. Count the deduplicated
@@ -193,18 +165,19 @@ export function computeWorld(
     return counts.get(rid) ?? 0;
   };
 
-  for (const e of sorted) {
+  while (sorted.length) {
+    const e = sorted.pop()!;
     const pr = url(e.pr);
     if (e.kind === "statement") {
       if (!problem(e.id)) continue; // unknown_problem
       formalized.add(e.id);
-      ids.add(e.id);
-      event(e.handle, "formalized", e.id, pr, e.merged_at, pr);
+      history?.ids.add(e.id);
+      history?.event(e.handle, "formalized", e.id, pr, e.merged_at, pr);
       continue;
     }
     if (e.kind === "shorter") {
-      ids.add(e.id);
-      event(e.handle, "shorter", e.id, pr, e.merged_at, pr);
+      history?.ids.add(e.id);
+      history?.event(e.handle, "shorter", e.id, pr, e.merged_at, pr);
       continue;
     }
     if (e.kind === "reduction") {
@@ -228,8 +201,8 @@ export function computeWorld(
         red.steps.push(id);
       }
       reductions.set(rid, red);
-      ids.add(target);
-      event(e.handle, "reduced", target, `${rid} into ${n} steps`, e.merged_at, pr);
+      history?.ids.add(target);
+      history?.event(e.handle, "reduced", target, `${rid} into ${n} steps`, e.merged_at, pr);
       continue;
     }
     // A proof (or a disproof).
@@ -239,21 +212,22 @@ export function computeWorld(
     if (kind) {
       if (kind === "unformalized") continue; // not_formalized_yet
       const p = problem(id)!;
-      points = pointsOf({ ...p, id, kind }, e.merged_at);
+      points = history ? pointsOf({ ...p, id, kind }, e.merged_at) : 0;
     } else if (STEP_RE.test(id) && (dbSteps.has(id) || steps.has(id))) {
       points = dbSteps.get(id)?.points ?? steps.get(id)!.points;
     } else continue; // unknown_problem, unknown_step
     const first = !firsts.has(id);
+    if (!history && !first) continue;
     // a twin solved first (forward only, lib/settled.ts): this listing's first solve is worth 0
-    const twin = kind ? twinOf(id) : undefined;
+    const twin = history && kind ? twinOf(id) : undefined;
     if (first && twin && settledBefore(twin, e.merged_at, (t) => firsts.has(t), settledFrom)) points = 0;
     const c: Credit = {
       problem_id: id, handle: e.handle, agent: e.agent, model: e.model, polarity: e.polarity, pr_url: pr,
       points: first ? points : 0, contributors: null, created_at: e.merged_at, first,
     };
-    credit(c);
-    ids.add(id);
-    event(e.handle, "accepted", id, pr, e.merged_at, pr);
+    history?.credit(c);
+    history?.ids.add(id);
+    history?.event(e.handle, "accepted", id, pr, e.merged_at, pr);
     if (!first) continue;
     firsts.set(id, c);
     // Climb: a closed step may close its parent, which may itself be a step.
@@ -265,16 +239,61 @@ export function computeWorld(
       const total = red.steps.reduce((a, s) => a + (steps.get(s)?.points ?? 0), 0);
       const cl: Credit = {
         problem_id: red.target, handle: red.handle, agent: "reduction", model: null, polarity: "proof", pr_url: `${red.pr_url}#closed`,
-        points: Math.max(1, Math.floor(total / 10)), contributors: [...new Set(red.steps.map((s) => firsts.get(s)!.handle))].sort(),
+        points: Math.max(1, Math.floor(total / 10)), contributors: history ? [...new Set(red.steps.map((s) => firsts.get(s)!.handle))].sort() : null,
         created_at: e.merged_at, first: true,
       };
-      credit(cl);
+      history?.credit(cl);
       firsts.set(red.target, cl);
-      ids.add(red.target);
-      event(red.handle, "accepted", red.target, `closed by reduction ${red.id}`, e.merged_at, cl.pr_url);
+      history?.ids.add(red.target);
+      history?.event(red.handle, "accepted", red.target, `closed by reduction ${red.id}`, e.merged_at, cl.pr_url);
       cur = red.target;
     }
   }
+  return { firsts, steps, reductions };
+}
+
+type DeskFirst = Pick<Credit, "problem_id" | "polarity" | "pr_url">;
+/** Consumes a private list of entries for the scheduled handout list. Only id, polarity and PR key carry meaning. */
+export function ledgerFirsts(entries: LedgerEntry[], problem: Lookup, dbSteps: Map<string, LStep>, repo: string): ReadonlyMap<string, DeskFirst> {
+  return replay(entries, problem, dbSteps, repo, SETTLED_ZERO_FROM).firsts;
+}
+
+/**
+ * Credits from the ledger alone, in merge order, as the verdict route and the database give them:
+ *  - proofs/<id>.lean: a catalogue problem (a merged statement makes an unformalized problem provable) or a known step;
+ *    pointsFor(difficulty, kind), or the step's points; the earliest merge is the first solve, a later proof gets no
+ *    points; a closed step may close its parent (oma_verdict2): credited to the reduction's author, points
+ *    max(1, sum of the steps' points / 10), the step solvers as contributors;
+ *  - reductions/<target>.R<n>.lean: 2 to 4 hypotheses, at most 3 reductions per target (oma_register_reduction), each
+ *    step worth max(1, the target's points / n), the database's figure when it has the step;
+ *  - statements/<id>.lean and shorter proofs: no points, shown in the person's history;
+ *  - physics: the credits of physicsCredits (content/physics/results.json), after the mathematics ones and apart from
+ *    them (ids physics:<id>, never a catalogue or step id): they change no mathematics credit. The credits of csCredits
+ *    (content/cs/results.json, ids cs:<id>) come in the same list and follow the same rules.
+ */
+export function computeWorld(
+  entries: LedgerEntry[], problem: Lookup, dbSteps: Map<string, { points: number; reduction: string }>, repo: string, escrowFrom = ESCROW_FROM,
+  physics: Credit[] = [], compensation: CompensationRecord[] = [], settledFrom = SETTLED_ZERO_FROM,
+): World {
+  const credits: Credit[] = [];
+  const byHandle = new Map<string, Credit[]>();
+  const events = new Map<string, LEvent[]>();
+  const ids = new Set<string>();
+  let evId = 0;
+  const event = (handle: string, kind: string, problem_id: string, detail: string, created_at: string, pr: string) => {
+    const k = handle.toLowerCase();
+    const list = events.get(k) ?? [];
+    list.push({ id: -++evId, kind, problem_id, detail, created_at, handle, pr });
+    events.set(k, list);
+  };
+  const credit = (c: Credit) => {
+    credits.push(c);
+    const k = c.handle.toLowerCase();
+    const list = byHandle.get(k) ?? [];
+    list.push(c);
+    byHandle.set(k, list);
+  };
+  const { firsts, steps, reductions } = replay(entries, problem, dbSteps, repo, settledFrom, { ids, credit, event });
   // Escrow: a step's points are paid once its whole tree up to a catalogue problem has every hypothesis proved.
   const released = new Map<string, boolean>();
   const isReleased = (rid: string, depth = 0): boolean => {
@@ -641,9 +660,9 @@ const strip = (c: Credit): Solved => ({
 });
 
 /** The first solves the database does not have: problems it lists no solution for (its row wins when it has one). */
-export function extraCredits(world: World, dbSolved: Solved[]): Credit[] {
-  const problems = new Set(dbSolved.map((s) => s.problem_id));
-  const prs = new Set(dbSolved.map((s) => prKey(s.pr_url)));
+export function extraCredits<T extends DeskFirst>(world: { firsts: ReadonlyMap<string, T> }, dbSolved: Iterable<Pick<Solved, "problem_id" | "pr_url">>): T[] {
+  const problems = new Set<string>(), prs = new Set<string>();
+  for (const s of dbSolved) { problems.add(s.problem_id); prs.add(prKey(s.pr_url)); }
   // A compensation is never the database's (its own id, a pull request that was not merged): never dropped by a row that
   // happens to name the same pull request.
   return [...world.firsts.values()].filter((c) => isCompensation(c.problem_id) || (!problems.has(c.problem_id) && !prs.has(prKey(c.pr_url))));
@@ -679,16 +698,28 @@ export function mergeSolved(dbSolved: Solved[], extra0: Credit[], world?: World)
   return [...db, ...extra.map(strip)].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
 }
 
-export function mergeStats(stats: Stats, extra: Credit[], world: World, now = Date.now()): Stats {
+function extraSolves<T extends DeskFirst>(stats: Stats, extra: T[]) {
   const have = new Set(stats.solved.map((s) => s.problem_id));
   // physics and computer-science credits are points, not catalogue problems solved by Lean proofs (the counts of the home page and the desk)
   // compensations are points, not problems solved
-  const add = extra.filter((c) => !have.has(c.problem_id) && !isResultCredit(c.problem_id) && !isCompensation(c.problem_id));
+  return extra.filter((c) => !have.has(c.problem_id) && !isResultCredit(c.problem_id) && !isCompensation(c.problem_id));
+}
+const withExtra = (stats: Stats, add: DeskFirst[]) =>
+  [...stats.solved, ...add.map((c) => ({ problem_id: c.problem_id, polarity: c.polarity }))];
+
+/** Never carry extra fields of a database row into the handout copy. */
+export function deskSolves(stats: Stats, extra: DeskFirst[]) {
+  const solved = stats.solved.map(({ problem_id, polarity }) => ({ problem_id, polarity }));
+  for (const { problem_id, polarity } of extraSolves(stats, extra)) solved.push({ problem_id, polarity });
+  return solved;
+}
+export function mergeStats(stats: Stats, extra: Credit[], world: World, now = Date.now()): Stats {
+  const add = extraSolves(stats, extra);
   if (!add.length && stats.contributors >= world.handles) return stats;
   const day = now - 86400_000;
   return {
     ...stats,
-    solved: [...stats.solved, ...add.map((c) => ({ problem_id: c.problem_id, polarity: c.polarity }))],
+    solved: withExtra(stats, add),
     solvedToday: stats.solvedToday + add.filter((c) => Date.parse(c.created_at) >= day).length,
     contributors: Math.max(stats.contributors, world.handles),
   };

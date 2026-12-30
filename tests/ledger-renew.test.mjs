@@ -826,3 +826,95 @@ test("LIVE_COPY: the home page takes the last statistics and board at any age, d
     delete globalThis.__env.LIVE_COPY; delete globalThis.__env.PROFILE_COPIES;
   }
 });
+
+const deskKey = "json1:desk-eligibility:v1";
+const deskLedger = () => {
+  globalThis.__env.LIVE_COPY = "1";
+  kv.set("ledger:v1:bmeta", JSON.stringify({ v: 1, shards: {}, count: 0, at: "" }));
+};
+
+test("the desk gets the same first solves, disproofs and nested closures without publishing profiles or rebuilding at expiry", async () => {
+  deskLedger();
+  try {
+    const row = (n, id, fields) => ({ ...entry(n), id, path: `proofs/${id}.lean`, ...fields });
+    const reduction = (n, id) => row(n, id, { kind: "reduction", hyps: 2, path: `reductions/${id}.lean` });
+    const list = [reduction(1, "T.R1"), reduction(2, "T.R1.H1.R1"), row(3, "T.R1.H2"),
+      row(4, "T.R1.H1.R1.H1"), row(5, "T.R1.H1.R1.H2"), row(6, "mo-9.R1.H1", { polarity: "disproof" }),
+      row(7, "mo-9.R1.H1"), row(8, "DB-only"), row(900, "same-pr")];
+    ledger(list.map((r) => r.pr), "v2");
+    kv.set("ledger:v1:s0", JSON.stringify({ v: "v2", list: list.reverse() }));
+    DB.solved_compact.push(["DB-only", "bob", null, null, 0, "g:777", 5, "2026-12-19T00:00:00Z"]);
+    const job = await isolate();
+    assert.equal(await job.renewDeskStats(), true);
+    assert.deepEqual([...kv.keys()].filter((k) => k.startsWith("json1:") || k.startsWith("pslice:")), [deskKey]);
+    const created = now, before = reads.ledger, reader = await isolate();
+    const desk = await reader.getStats("desk");
+    assert.ok(desk.solved.some((s) => s.problem_id === "T"));
+    assert.ok(desk.solved.some((s) => s.problem_id === "mo-9.R1.H1" && s.polarity === "disproof"));
+    assert.ok(!desk.solved.some((s) => ["DB-only", "same-pr"].includes(s.problem_id)));
+    now = created + 299_999;
+    assert.deepEqual(await reader.getStats("desk"), desk);
+    now++;
+    assert.equal(await reader.getStats("desk"), null);
+    now += 1000;
+    assert.equal(await (await isolate()).getStats("desk"), null);
+    assert.equal(reads.ledger, before);
+    assert.deepEqual((await (await isolate()).getStats()).solved, desk.solved);
+    await settle();
+    assert.equal(await (await isolate()).getStats("desk"), null);
+    assert.equal(await job.renewDeskStats(), true);
+    assert.deepEqual((await (await isolate()).getStats("desk")).solved, desk.solved);
+  } finally { delete globalThis.__env.LIVE_COPY; }
+});
+
+test("incomplete or stale sources and failed writes leave the previous handout copy alone", async () => {
+  deskLedger();
+  const store = globalThis.__env.DESK_KV, put = store.put;
+  try {
+    assert.equal(await (await isolate()).renewDeskStats(), true);
+    const previous = kv.get(deskKey), live = kv.get("ledger:v1:s0");
+    now += 180_000;
+    const tryAgain = async () => {
+      const job = await isolate();
+      await assert.rejects(() => job.renewDeskStats());
+      assert.equal(kv.get(deskKey), previous);
+    };
+    for (const bad of [null, { v: "old", list: [1, 2, 3].map(entry) }, { v: "v1", list: [entry(1)] }]) {
+      kv.set("ledger:v1:s0", JSON.stringify(bad));
+      await tryAgain();
+    }
+    kv.set("ledger:v1:s0", live);
+    kv.delete("ledger:v1:bmeta");
+    await tryAgain();
+    deskLedger();
+    store.put = async (k, ...args) => { if (k === deskKey) throw new Error("failed"); return put(k, ...args); };
+    await tryAgain();
+    store.put = put;
+    now += 600_000;
+    delete DB.steps_compact;
+    await tryAgain();
+    assert.equal(await (await isolate()).getStats("desk"), null);
+  } finally { delete globalThis.__env.LIVE_COPY; store.put = put; }
+});
+
+test("future, empty, malformed and incomplete handout lists are refused without reading the ledger", async () => {
+  deskLedger();
+  try {
+    for (const [at, solved, count] of [[now + 1, DB.stats.solved, 1], [now, [], 0], [now, [{}], 1], [now, DB.stats.solved, 2]]) {
+      kv.set(deskKey, JSON.stringify({ at, value: { solved, count } }));
+      assert.equal(await (await isolate()).getStats("desk"), null);
+    }
+    assert.equal(reads.ledger, 0);
+  } finally { delete globalThis.__env.LIVE_COPY; }
+});
+
+test("the handout copy publishes only IDs and polarities even with extra database fields", async () => {
+  deskLedger();
+  try {
+    Object.assign(DB.stats.solved[0], { handle: "syntheticOnly", privateExtra: "sentinel", value: "private" });
+    assert.equal(await (await isolate()).renewDeskStats(), true);
+    const { solved } = JSON.parse(kv.get(deskKey)).value;
+    assert.deepEqual(solved[0], { problem_id: "mo-1", polarity: "proof" });
+    for (const row of solved) assert.deepEqual(Object.keys(row).sort(), ["polarity", "problem_id"]);
+  } finally { delete globalThis.__env.LIVE_COPY; }
+});

@@ -236,7 +236,7 @@ test("each answer uses these readers and gives the date; the desk's choice and t
   assert.match(src("lib/follownews.ts"), /people\.has\(handle\.toLowerCase\(\)\), true\)/); assert.match(src("components/FollowingView.tsx"), /<AsOf at=\{page\.asOf\} \/>/);
   assert.match(src("components/WorkView.tsx"), /<AsOf at=\{countedAt\(w\)\} \/>/);
   const next = src("app/api/desk/next/route.ts");
-  assert.match(next, /getStats\(\)/); assert.doesNotMatch(next, /Kept\(/);
+  assert.match(next, /getStats\("desk"\)/); assert.doesNotMatch(next, /getStats\(\)|Kept\(/);
   // (the notes sent beside a lease only: they never decide what is handed out, and must not build the whole ledger in this request)
   assert.deepEqual(next.match(/deadEnds\([^)]*, true\)/g), ["deadEnds(id, 8, true)"]);
   assert.doesNotMatch(src("lib/cert.ts"), /Kept\(|, true\)/);

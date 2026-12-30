@@ -269,7 +269,7 @@ const EVENT_KINDS = new Set(["claim", "release", "submit", "accepted", "rejected
 const isGlobal = (fn: string, args: Record<string, unknown>) =>
   (GLOBAL_FNS.has(fn) && !("parent" in args)) ||
   (fn === "events" && !("problem" in args) && !("before" in args) && (!("kind" in args) || EVENT_KINDS.has(String(args.kind))));
-type KV = { get(k: string, o: { type: "json" | "text"; cacheTtl?: number }): Promise<unknown>; put(k: string, v: string, o?: { expirationTtl?: number }): Promise<void> };
+type KV = { get(k: string, o: { type: "json" | "text" | "stream" | "arrayBuffer"; cacheTtl?: number }): Promise<unknown>; put(k: string, v: string, o?: { expirationTtl?: number }): Promise<void> };
 function kv(): KV | null {
   try {
     return ((cfEnv as unknown as { DESK_KV?: KV }).DESK_KV) ?? null;
@@ -1112,11 +1112,29 @@ const statsMerged = (opts: { staleFor?: number; keepFor?: number }) =>
  * date that is gone after 20 minutes. */
 const statsOut = (s: Stats): Stats => (liveCopyOn() ? { ...s, countedAt: Date.now() } : s);
 // How long past its 5 minutes the merged stats may still be shown by getStatsForPage while they are redone in the
-// background (the colo keeps every copy that long). getStats itself (the desk, which skips solved problems with it, the
-// APIs and the other pages) stays at most 5 minutes old, as before.
+// background (the colo keeps every copy that long). getStats itself stays at most 5 minutes old.
 const STATS_PAGE_STALE = 900;
-/** The site's counters merged with the ledger (one read, shared by the desk, the APIs and the pages): 5 minutes. */
-export const getStats = () => withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
+/** Handouts read a dedicated complete list. A display copy may have been made without one of the inputs.
+ * No desk request with LIVE_COPY builds the ledger or asks for an older copy when this one expires. */
+const deskStatsKey = () => `desk-eligibility:v1${splitCloseMode() === "on" ? ":split" : ""}`;
+type DeskStats = Pick<Stats, "solved"> & { count: number };
+const checked = new WeakSet<DeskStats>();
+function completeDeskStats(s: DeskStats) {
+  if (checked.has(s)) return true;
+  if (!Array.isArray(s?.solved) || !s.count || s.count !== s.solved.length ||
+      !s.solved.every((v) => typeof v?.problem_id === "string" && v.problem_id && (v.polarity === "proof" || v.polarity === "disproof"))) return false;
+  checked.add(s);
+  return true;
+}
+export function getStats(forDesk: "desk"): Promise<(Pick<Stats, "solved"> & { validUntil?: number }) | null>;
+export function getStats(): Promise<Stats>;
+export async function getStats(forDesk?: "desk") {
+  if (forDesk !== "desk" || !liveCopyOn()) return withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
+  const c = await keptCopy<DeskStats>(deskStatsKey(), MERGE_TTL, "value").catch(() => null);
+  const age = c ? Date.now() - c.at : Infinity;
+  if (!c || !Number.isSafeInteger(c.at) || age < 0 || age >= MERGE_TTL || !completeDeskStats(c.value)) return null;
+  return { solved: c.value.solved, validUntil: c.at + MERGE_TTL };
+}
 /** getStats for display where a figure a few minutes old is harmless (/contributors shows only its "ever joined"
  * count): past 5 minutes the last copy is shown at once (up to STATS_PAGE_STALE) and the merge is redone in the
  * background. 9 Dec: without it a tab click on /contributors waited for the whole ledger merge whenever the stats were
@@ -1543,7 +1561,7 @@ export async function getActiveIds(): Promise<Set<string>> {
   return set;
 }
 /**
- * The merges nearly every problem page, brief, desk and API answer reads (stats, solved list, active ids; with
+ * The merges nearly every problem page, brief and API answer reads (stats, solved list, active ids; with
  * PROFILE_COPIES also the all-time board and the badge copy), made
  * again before they are past their 5 minutes: one Worker run a minute (worker/entry.ts scheduled) does it for the whole
  * network once a copy is RENEW_AFTER_MS old. 23 Dec 2026: every copy ran out at the same moment everywhere, and until a
@@ -1555,6 +1573,38 @@ export async function getActiveIds(): Promise<Set<string>> {
  * keys renewed.
  */
 export const RENEW_AFTER_MS = 90_000;
+/** First, before any large display merges. A handout needs every source, with the normal raw TTLs but
+ * no day-old fallback or probabilistic extension. Refresh expired reads once here, never in the request. */
+export async function renewDeskStats(): Promise<boolean> {
+  const store = kv();
+  if (!deskOnline || !liveCopyOn() || !store || !(await freeForTables())) return false;
+  const key = deskStatsKey();
+  // Unlike the best-effort age check of a display copy, an unreadable marker cannot authorize a write.
+  const previous = async () => {
+    const stream = await store.get(kvJsonKey(key), { type: "stream", cacheTtl: 30 }) as ReadableStream<Uint8Array> | null;
+    if (stream === null) return 0;
+    const at = await copyMadeAt(stream);
+    if (!at) throw new Error("unreadable desk timestamp");
+    return at;
+  };
+  if (Date.now() - await previous() < RENEW_AFTER_MS || recent(CRON.merges) || recent(CRON.tables) || recent(CRON.slices)) return false;
+  const at = Date.now(), until = at + 45_000;
+  CRON.merges = at;
+  try {
+    await dropBase();
+    const { makeDeskStats } = await import("@/lib/deskstatsmake");
+    const solved = await makeDeskStats(store, splitCloseMode() === "on", until);
+    const value = { solved, count: solved.length };
+    if (!completeDeskStats(value)) throw new Error("invalid handout list");
+    if (await previous() >= at || Date.now() >= until) return false;
+    await store.put(kvJsonKey(key), JSON.stringify({ at, value }), { expirationTtl: 300 });
+    console.log({ event: "desk_stats_renewed", count: value.count, ms: Date.now() - at });
+    return true;
+  } finally {
+    CRON.merges = 0;
+  }
+}
+
 /** Every accepted proof of the problems that have several (supabase/migrations/050_later_proofs.sql), for the rankings of
  * /contributors: the solved list names one solver per problem. Asked by the cron only, about every 10 minutes. Null when
  * the database cannot answer, or does not have the function yet. */
@@ -1568,7 +1618,7 @@ export const laterProofsDb = async (): Promise<Solved[] | null> => {
   }
 };
 export async function renewLedgerMerges(): Promise<string[]> {
-  if (!deskOnline || recent(CRON.tables) || recent(CRON.slices) || !(await mergesDue()).due) return [];
+  if (!deskOnline || recent(CRON.tables) || recent(CRON.slices) || !(await mergesDue()).due || recent(CRON.merges)) return [];
   CRON.merges = Date.now();
   try {
     return await renewMerges();

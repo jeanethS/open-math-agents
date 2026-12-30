@@ -218,8 +218,8 @@ const HEAD = /^\{"at":(\d+),"value":\[/, AT_ONCE = 256;
  * or of another form. */
 export function rowsOf(bytes: Uint8Array): SolvedBytes | null;
 /** The same for another list of rows kept in that form: make turns a row into what is given. */
-export function rowsOf<T>(bytes: Uint8Array, make: (r: never) => T): { at: number; length: number; row(i: number): T; rows(): Generator<T> } | null;
-export function rowsOf(bytes: Uint8Array, make: (r: never) => unknown = expandSolvedRow as (r: never) => unknown) {
+export function rowsOf<T>(bytes: Uint8Array, make: (r: never) => T, strict?: boolean): { at: number; length: number; row(i: number): T; rows(): Generator<T> } | null;
+export function rowsOf(bytes: Uint8Array, make: (r: never) => unknown = expandSolvedRow as (r: never) => unknown, strict = false) {
   const text = new TextDecoder(), head = HEAD.exec(text.decode(bytes.subarray(0, 60)));
   if (!head) return null;
   let starts = new Uint32Array(1 << 16), ends = new Uint32Array(1 << 16), length = 0, depth = 0, quoted = false, closed = false;
@@ -229,6 +229,8 @@ export function rowsOf(bytes: Uint8Array, make: (r: never) => unknown = expandSo
     else if (c === 34) quoted = true;
     else if (c === 91) {
       if (depth++) continue;
+      // The eligibility input must be all rows. Do not silently skip a non-array or a broken separator.
+      if (strict && (length ? i !== ends[length - 1] + 1 || bytes[i - 1] !== 44 : i !== head[0].length)) return null;
       if (length === starts.length) {
         const [s, e] = [starts, ends];
         (starts = new Uint32Array(2 * length)).set(s);
@@ -240,7 +242,7 @@ export function rowsOf(bytes: Uint8Array, make: (r: never) => unknown = expandSo
       else if (!--depth) ends[length++] = i + 1;
     }
   }
-  if (!closed) return null;
+  if (!closed || (strict && (!length || bytes.length !== ends[length - 1] + 2 || bytes[bytes.length - 1] !== 125))) return null;
   const part = (a: number, b: number) => JSON.parse(text.decode(bytes.subarray(a, b)));
   return {
     at: Number(head[1]), length,
