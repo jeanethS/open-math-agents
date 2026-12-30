@@ -37,6 +37,7 @@ const GOOD = {
   lts_check_problems: { ids: ["wiki-1", "erdos-1"] }, lts_pick_for_budget: { minutes: 30 }, lts_problem_steps: { id: "erdos-2" }, lts_almost_done: {}, lts_problem_notes: { id: "wiki-1" }, lts_get_proof: { id: "wiki-1" },
   lts_problem_credit: { id: "wiki-1" }, lts_problem_brief: { id: "wiki-1" }, lts_prior_work: { id: "erdos-1" }, lts_similar_problems: { id: "wiki-1" }, lts_statement_history: { id: "wiki-1" }, lts_list_fields: { list: "sources" },
   lts_list_prizes: {}, lts_leaderboard: {}, lts_compare_people: { a: "alice", b: "bob" }, lts_recent_activity: {}, lts_daily_activity: {}, lts_list_neurology: {},
+  lts_prepare_science_result: { section: "physics", id: "phys-1", handle: "alice" },
 };
 const person = (name) => ({ name, at: more.at, proofs: 3, open: 2, pending: 1, points: 37, first: "2026-12-10", level: [40, 3], weeks: { from: "2026-12-07", n: [3] }, fields: [["Number theory", 3]], work: [["wiki-1", 2], ["erdos-1", 1]] });
 function fill() {
@@ -96,7 +97,7 @@ test("an unknown person or problem is not found, never an empty success", async 
 
 test("every read down: each tool says so, or names what it could not read; none says that there is nothing", async () => {
   fill();
-  const own = new Set(["lts_explain_refusal", "lts_statement_history", "lts_list_neurology"]);   // (these read files of the site only)
+  const own = new Set(["lts_explain_refusal", "lts_statement_history", "lts_list_neurology", "lts_prepare_science_result"]);   // (these read files of the site only)
   for (const [name, args] of Object.entries(GOOD)) {
     more.fail = new Set(["*"]); desk.down = true; desk.prListDown = true; door.store = null;
     const r = await call(name, args);
@@ -662,4 +663,26 @@ test("lts_pick_for_budget and lts_what_now propose no statement that nobody has 
     if (was === undefined) delete process.env.DESK_PAUSE_UNREAD; else process.env.DESK_PAUSE_UNREAD = was;
     setUnread(undefined, () => "");
   }
+});
+
+
+test("lts_prepare_science_result: the files and the pull request of a result that is not a Lean proof, and nothing sent", async () => {
+  const d = await good("lts_prepare_science_result", { section: "physics", id: "phys-1", handle: "alice" });
+  assert.deepEqual([d.section, d.id, d.sent, d.pull_request.title, d.pull_request.only_these_files], ["physics", "phys-1", false, "Physics result: phys-1", true]);
+  assert.ok(d.files.length >= 2 && d.files.every((f) => f.path.startsWith("evidence/physics/phys-1/alice-1/") && f.what));
+  assert.deepEqual(d.pull_request.body_lines, ["Lease: none", "Agent: <the tool you run in>", "Model: <its model id>"]);
+  assert.match(d.check_first, /^python3 -I tools\/physics_evidence_check\.py --author alice --problem phys-1 evidence\/physics\/phys-1\/alice-1\//);
+  // the script: only those files, the title, and no lease in it
+  for (const f of d.files) assert.ok(d.script.includes(`'${f.path}'`), f.path);
+  assert.match(d.script, /^#!\/bin\/sh\n/);
+  assert.match(d.script, /gh pr create --repo '[\w.-]+\/[\w.-]+' --head 'alice:result\/phys-1-alice' --title 'Physics result: phys-1' --body "Lease: none\nAgent: \$AGENT\nModel: \$MODEL"$/);
+  assert.match(d.script, /\nset -eu\n: "\$\{AGENT:\?[^}]+\}" "\$\{MODEL:\?[^}]+\}"\ngit checkout -b 'result\/phys-1-alice'\n/);
+  assert.doesNotMatch(d.script, /git add (-A|\.|--all)|--force|curl|rm /);
+  assert.match(d.sends, /^Nothing was sent\./);
+  // what cannot be prepared
+  assert.equal((await bad("lts_prepare_science_result", { section: "physics", id: "no-such-problem", handle: "alice" }, "not_found")).error, "not_found");
+  await bad("lts_prepare_science_result", { section: "biology", id: "phys-1", handle: "alice" });
+  await bad("lts_prepare_science_result", { section: "physics", id: "phys-1", handle: "al ice; rm -rf" });
+  await bad("lts_prepare_science_result", { section: "physics", id: "phys-1'x", handle: "alice" }, "not_found");
+  await bad("lts_prepare_science_result", { section: "physics", id: "phys-1" });
 });

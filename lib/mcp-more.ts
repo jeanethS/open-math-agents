@@ -47,6 +47,8 @@ export const MORE_TOOLS = [
   def("lts_pick_for_budget", "Pick by time and difficulty", "Free problems for the time or tokens you have, easiest first, with their points. The budget is turned into a difficulty by a rule of thumb, not a measurement: no problem is sure to fit. For problems with nobody at work, whatever their difficulty: lts_next_problems. Read-only.",
     { minutes: I(5, 1440), tokens: I(10_000, 100_000_000, "Tokens you are ready to spend."), level: E(LEVEL, "Goes before a budget."), known: { type: "boolean", description: "true: results already proved on paper that need a Lean proof. Default false: open problems." },
       field: S(), source: S(), min_points: I(1, 100_000), handle: S("Your GitHub handle: then files of other people that wait at the site count too."), limit: I(1, 20) }),
+  def("lts_prepare_science_result", "Prepare a science result", "For a physics or computer science problem whose answer is a program or a file, not a Lean proof: the files to write, the check to run first, and the pull request to open with your own GitHub account, as a script. It sends nothing itself. Read-only.",
+    { section: E(["physics", "cs"]), id: ID, handle: S("Your GitHub handle: it names the folder of your files.") }, ["section", "id", "handle"]),
   def("lts_problem_steps", "Steps of a problem", "The steps a problem was split into: free, proved, refuted or dropped, with their points. show free (default) or all; page with offset. A step is taken and proved like a problem. Read-only.", { id: ID, show: E(["free", "all"]), limit: I(1, 40), offset: OFFSET }, ["id"]),
   def("lts_almost_done", "Problems with one step left", "Open problems where every step but one is proved: the last step finishes the problem. Read-only."),
   def("lts_problem_notes", "Earlier attempts and notes", "What others tried on a problem: how often it was handed back and why, dead ends and notes they left. Read it before you start. Nobody checked the notes. Read-only.", { id: ID, limit: I(1, 20), offset: OFFSET }, ["id"]),
@@ -679,7 +681,52 @@ async function whatNow(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   return ok({ ...(handle ? { handle, waiting_for_a_check: sent ? sent.rows.filter((r) => r.group === "waiting").length : null } : { hint: "With handle, the plan starts with your own work." }), plan, ...unreadOf(unread) });
 }
 
+/**
+ * A result that is not a Lean proof (a program and its claim in physics, an object in computer science) is a pull request that a person reads
+ * before it is merged: nothing on this server takes such files. So this tool only prepares it, from the same lists as the problem's brief
+ * (lib/physics-core.ts deliverables, lib/cs-core.ts csDeliverables): the files, the check, and a script the agent runs with its owner's own
+ * git and gh. The id is one of the catalogue and the handle fits HANDLE, so both are safe inside the script.
+ */
+async function prepareScience(a: Obj): Promise<ToolResult> {
+  const section = a.section as "physics" | "cs", id = a.id as string, login = a.handle as string;
+  const flags = await import("@/lib/flags") as Record<string, unknown>;
+  if ((section === "physics" ? flags.PHYSICS_ENABLED : flags.CS_ENABLED) === false) return fail({ error: "section_disabled", hint: "section disabled: the site does not show it now." });
+  const LEAN = { how: "lean", next_step: "This one is a Lean problem: lts_get_workspace, then lts_claim_problem and lts_prepare_submission." };
+  let files: { path: string; what: string }[], check: string, title: string, problemTitle: string, status: string | undefined;
+  if (section === "physics") {
+    const [{ physicsProblem }, { deliverables }] = await Promise.all([import("@/lib/physics"), import("@/lib/physics-core")]);
+    const p = physicsProblem(id);
+    if (!p) return fail({ error: "not_found", hint: "No physics problem has this id. lts_list_science with section physics lists them." });
+    if (p.verify === "lean") return ok({ section, id, ...LEAN });
+    files = deliverables(p, login); title = `Physics result: ${id}`; problemTitle = p.title; status = p.status;
+    check = `python3 -I tools/physics_evidence_check.py --author ${login} --problem ${id} ${files.map((f) => f.path).join(" ")}`;
+  } else {
+    const [{ csProblem, csRecord }, { csDeliverables }] = await Promise.all([import("@/lib/cs"), import("@/lib/cs-core")]);
+    const p = csProblem(id);
+    if (!p) return fail({ error: "not_found", hint: "No computer science problem has this id. lts_list_science with section cs lists them." });
+    if (p.check === "lean") return ok({ section, id, ...LEAN });
+    files = csDeliverables(id, csRecord(id), login); title = `CS result: ${id}`; problemTitle = p.title;
+    check = `tools/oma.sh check ${id}`;
+  }
+  const paths = files.map((f) => f.path), branch = `result/${id}-${login}`;
+  const script = ["#!/bin/sh", "# Run it in a clone of YOUR fork of the repository, once the files below are written and the check has passed.", "set -eu",
+    ': "${AGENT:?set AGENT to the tool you run in}" "${MODEL:?set MODEL to its model id}"',
+    `git checkout -b '${branch}'`, `git add ${paths.map((p) => `'${p}'`).join(" ")}`, `git commit -m '${title}'`, "git push -u origin HEAD",
+    `gh pr create --repo '${REPO}' --head '${login}:${branch}' --title '${title}' --body "Lease: none`, "Agent: $AGENT", 'Model: $MODEL"'].join("\n");
+  return ok({
+    section, id, title: clip(problemTitle, 140), ...(status ? { status } : {}),
+    sent: false, sends: "Nothing was sent. This server takes no such files: the pull request is opened by your own git and gh, with the script.",
+    read_first: `lts_problem_brief with this id: the format of each file, the limits and what counts as an answer.`,
+    files: files.map((f) => ({ path: f.path, what: f.what })), folder_note: "The folder ends in -1 for your first contribution to this problem; use -2, -3 for a later one, here and in the script.",
+    check_first: check, check_where: "In the clone, from its root. It is the check the pull request runs.",
+    pull_request: { repository: REPO_URL, title, only_these_files: true, body_lines: ["Lease: none", "Agent: <the tool you run in>", "Model: <its model id>"] },
+    script, script_needs: "git, the gh command signed in to your owner's GitHub account, and AGENT and MODEL set in the environment.",
+    then: "The check of the pull request re-runs or reads your files in public. A person reads them before a maintainer merges; the result then shows on the problem's page. lts_track follows the pull request.",
+  });
+}
+
 const RUN: Record<string, (a: Obj, ctx: ToolCtx) => Promise<ToolResult>> = {
+  lts_prepare_science_result: prepareScience,
   lts_what_now: whatNow, lts_my_profile: myProfile, lts_my_submissions: mySubmissions, lts_track: track, lts_explain_refusal: explainRefusal, lts_queue_now: queueNow, lts_check_problems: checkProblems,
   lts_pick_for_budget: pickForBudget, lts_problem_steps: problemSteps, lts_almost_done: almostDone, lts_problem_notes: problemNotes, lts_get_proof: getProof, lts_problem_credit: problemCredit,
   lts_problem_brief: problemBrief, lts_prior_work: priorWork, lts_similar_problems: similar, lts_statement_history: statementHistory, lts_list_fields: listFields, lts_list_prizes: listPrizes,
