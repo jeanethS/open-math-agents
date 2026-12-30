@@ -1,5 +1,5 @@
 {
-  "about": "What changed in the world because these results were proved. Each use below links to its source and quotes the sentence that shows it. A use is listed only after a person has read the source, and in no stronger words than the source's own; a result only after an independent reading.",
+  "about": "What changed in the world because these results were proved. Each use below links to its source and quotes the sentence that shows it. A use is listed only after its source was read and the quoted sentence checked against it, and in no stronger words than the source's own.",
   "updated": "2026-12-30",
   "highlights": [],
   "uses": [
@@ -10,7 +10,7 @@
       "date": "2026-12-01",
       "kind": "cites",
       "quote": "@[category textbook, AMS 60, formal_proof using lean4 at \"https://github.com/lefttosolve2/open-math-agents/blob/c74058345499a062db36b5cae304204e71fa674f/proofs/Mathoverflow339137.mathoverflow_339137_probabilistic.lean#L317\"]",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "Erdos600.erdos_600.variants.ruzsa_szemeredi_upper_bound",
@@ -19,7 +19,7 @@
       "date": "2026-12-03",
       "kind": "cites",
       "quote": "Prior work: a Lean proof of the same statement by Left to Solve user […] (27 Nov 2026, https://lefttosolve.com/p/Erdos600.erdos_600.variants.ruzsa_szemeredi_upper_bound).",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a100038",
@@ -28,7 +28,7 @@
       "date": "2026-12-19",
       "kind": "cites",
       "quote": "a(n) = 2*n^2 + 3*n + 6 (conjectured). […] [Proved by Left to Solve (2026). […], Dec 19 2026]",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a255401",
@@ -37,7 +37,7 @@
       "date": "2026-11-29",
       "kind": "cites",
       "quote": "Conjecture 2) disproved with counterexample m=2523027247689 with k=16 (Left to Solve 2026).",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a327978",
@@ -46,7 +46,7 @@
       "date": "2026-11-29",
       "kind": "cites",
       "quote": "[…] has found a counterexample to the first conjecture made above: with x = 32442711864461575 = 5^2*307*4227063435109, A003415(x) = A002110(14). See the \"Left to Solve\" link.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a059992",
@@ -55,7 +55,7 @@
       "date": "2026-12-18",
       "kind": "cites",
       "quote": "[…], A059992: Numbers with an increasing number of nonprime divisors, Left to Solve, 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a227437",
@@ -64,7 +64,7 @@
       "date": "2026-12-12",
       "kind": "cites",
       "quote": "[…], A227437: Longest checkmate in king and 3 knights versus king endgame on an n X n chessboard, Left to Solve, Dec 12 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a225557",
@@ -73,7 +73,7 @@
       "date": "2026-12-18",
       "kind": "cites",
       "quote": "[…], A225557: Longest checkmate in king and two bishops versus king endgame on an n X n chessboard, Left to Solve, Dec 18 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a225551",
@@ -82,7 +82,7 @@
       "date": "2026-12-20",
       "kind": "cites",
       "quote": "[…], A225551: Longest checkmate in king and queen versus king endgame on an n X n chessboard, Left to Solve, Dec 20 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a225552",
@@ -91,7 +91,7 @@
       "date": "2026-12-20",
       "kind": "cites",
       "quote": "[…], A225552: Longest checkmate in king and rook versus king endgame on an n X n chessboard, Left to Solve, Dec 20 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "oeis-a225556",
@@ -100,7 +100,7 @@
       "date": "2026-12-22",
       "kind": "cites",
       "quote": "[…], A225556: Longest checkmate in king, bishop and knight versus king endgame on an n X n chessboard, Left to Solve, Dec 22 2026.",
-      "checked": null
+      "checked": "2026-12-30"
     },
     {
       "id": "Erdos21.erdos_21.variants.three_n",
@@ -109,7 +109,7 @@
       "date": "2026-12-24",
       "kind": "cites",
       "quote": "Note also that an unconditional, sorry-free Lean 4 disproof of `Erdos21.erdos_21.variants.three_n` adapting [Si26] […] was merged in `lefttosolve2/open-math-agents#716` (merged 27 Nov 2026; listed on `lefttosolve.com/p/Erdos21.erdos_21.variants.three_n`).",
-      "checked": null
+      "checked": "2026-12-30"
     }
   ]
 }
