@@ -1,41 +1,55 @@
 /**
- * The fresh check of one problem just before its lease, for app/api/desk/next while its solved list is over 5 minutes old (30 Dec 2026).
- * The database is asked, by index and uncached, whether an accepted solution was recorded ("accepted" events: a proof, a disproof, or a
- * problem closed by a reduction) for the problem itself, for every problem above a step, and for every hypothesis beside the step or beside
- * one above it that the list does not have as proved. The event does not say whether it was a proof or a disproof, and an older list cannot
- * tell: such a step is not handed out.
+ * What the desk may hand out while its solved list is over 5 minutes old (30 Dec 2026, app/api/desk/next). A problem closed through a
+ * reduction since then leaves no row and no file of its own, and what is under it is closed with it: only the ledger puts that together, and a
+ * request never builds it. So until the list is renewed: no step, and only problems that nobody has split, neither on main (its index, by path
+ * range) nor in the database ("reduced" events, by index, uncached). What cannot be read is not handed out.
  */
 import * as db from "@/lib/db";
-import { STEP_RE } from "@/lib/steps";
+import { submitStore } from "@/lib/submitenv";
+import { ON_MAIN_MAX_AGE_MS } from "@/lib/deskonmain";
+import { twinOf } from "@/lib/taken-core";
 
-export type Fresh = "open" | { closed: string } | { beside: string };
-const READ_MS = 1500;
-/** From this age of the solved list on, what is drawn is asked of the database (above); and no step is handed out, as a problem above it may be
- * closed by reductions that only the ledger puts together. */
-export const LATE_MS = 300_000, STEPS_MS = 1_200_000;
+export const LATE_MS = 300_000;
+const READ_MS = 1500, AGAIN_MS = 60_000;
 
-/** The hypotheses beside this step and beside each step above it (a reduction has at most four). */
-export function besides(id: string): string[] {
-  const out: string[] = [];
-  for (let m = STEP_RE.exec(id); m; m = STEP_RE.exec(m[1])) for (let k = 1; k <= 4; k++) if (k !== Number(m[3])) out.push(`${m[1]}.R${m[2]}.H${k}`);
-  return out;
+const withTwin = (id: string) => { const t = twinOf(id); return t ? [id, t] : [id]; };
+// What this isolate knows: split stays split; not split is asked again after a minute (and always just before a claim: freshCheck).
+const SPLIT = new Set<string>(), WHOLE = new Map<string, number>();
+
+/** Which of these problems have a reduction on main (under the id or its twin listing); null when the index cannot tell in time. */
+export async function splitOnMain(ids: string[], until: number, fresh = false): Promise<Set<string> | null> {
+  const now = Date.now(), all = [...new Set(ids.flatMap(withTwin))];
+  const unknown = all.filter((id) => !SPLIT.has(id) && (fresh || now - (WHOLE.get(id) ?? 0) >= AGAIN_MS));
+  if (unknown.length) {
+    const ms = Math.min(READ_MS, until - now), store = submitStore() as { mainSplit?: (ids: string[], now: Date, maxAgeMs: number) => Promise<string[] | null> } | null;
+    if (ms <= 0 || typeof store?.mainSplit !== "function") return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const found = await Promise.race([
+      store.mainSplit(unknown, new Date(now), ON_MAIN_MAX_AGE_MS).catch(() => null),
+      new Promise<null>((res) => { timer = setTimeout(() => res(null), ms); }),
+    ]).finally(() => clearTimeout(timer));
+    if (!found) return null;
+    if (WHOLE.size > 20_000) WHOLE.clear();
+    for (const id of unknown) WHOLE.set(id, now);
+    for (const id of found) SPLIT.add(id);
+  }
+  return new Set(ids.filter((id) => withTwin(id).some((x) => SPLIT.has(x))));
 }
 
-/** Null when any of the reads failed or came too late: nothing is handed out then. proved: the list has a proof of it (what is proved stays so). */
-export async function freshCheck(id: string, above: string[], proved: (id: string) => boolean, until: number): Promise<Fresh | null> {
+/** The last reads before a claim: the problem (or its twin listing) settled, or split, in the database or on main. Null: not known. */
+export async function freshCheck(id: string, until: number): Promise<"open" | "settled" | "split" | null> {
   // (through the namespace: a stand-in of lib/db.ts without this name still loads)
   const ask = (db as { deskAside?: <T>(fn: string, args: Record<string, unknown>, ms: number) => Promise<T> }).deskAside;
   const ms = Math.min(READ_MS, until - Date.now());
   if (!ask || ms <= 0) return null;
-  const up = [id, ...above], beside = besides(id).filter((x) => !proved(x)), ids = [...up, ...beside];
+  const any = async (kind: string) => (await Promise.all(withTwin(id).map(async (problem) => {
+    const rows = await ask<unknown>("events", { limit: 1, problem, kind }, ms);
+    if (!Array.isArray(rows)) throw new Error("not a list");
+    return rows.length > 0;
+  }))).includes(true);
   try {
-    const found = await Promise.all(ids.map(async (problem) => {
-      const rows = await ask<unknown>("events", { limit: 1, problem, kind: "accepted" }, ms);
-      if (!Array.isArray(rows)) throw new Error("not a list");
-      return rows.length > 0;
-    }));
-    const hit = found.indexOf(true);
-    return hit < 0 ? "open" : hit < up.length ? { closed: ids[hit] } : { beside: ids[hit] };
+    const [settled, reduced, main] = await Promise.all([any("accepted"), any("reduced"), splitOnMain([id], until, true)]);
+    return settled ? "settled" : reduced || main?.size ? "split" : main ? "open" : null;
   } catch (e) {
     console.error({ event: "desk_fresh_check", error: String(e).slice(0, 200) });
     return null;
