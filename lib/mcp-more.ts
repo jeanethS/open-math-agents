@@ -405,13 +405,12 @@ export function levelFor(minutes?: number, tokens?: number): (typeof LEVEL)[numb
   return LEVEL[i === 4 ? 0 : i];
 }
 async function pickForBudget(a: Obj): Promise<ToolResult> {
-  const [{ FIELDS, SOURCES, getProblem }, { NONE }, { answer }, { quotePoints }, { deskStops, sourceLabel, spelt, unknownName }] = await Promise.all([import("@/lib/catalog"), import("@/lib/searchwords"), import("@/lib/find"), import("@/lib/points"), import("@/lib/mcp-tools")]);
+  const [{ FIELDS, SOURCES, getProblem }, { NONE }, { answer }, { quotePoints }, { byNameOnly: unreadOnes, deskStops, sourceLabel, spelt, unknownName }] = await Promise.all([import("@/lib/catalog"), import("@/lib/searchwords"), import("@/lib/find"), import("@/lib/points"), import("@/lib/mcp-tools")]);
   const field = spelt(FIELDS, a.field as string | undefined), source = spelt(SOURCES, a.source as string | undefined), unknown = unknownName(SOURCES, source, FIELDS, field);
   if (unknown) return bad(unknown);
   const level = (a.level as string | undefined) ?? levelFor(a.minutes as number | undefined, a.tokens as number | undefined), unread: string[] = [], want = num(a.limit, 8), min = num(a.min_points, 0);
-  const rows: Obj[] = [], stopped = await deskStops(), yours: string[] = [], { handoutStop } = await import("@/lib/handoutstop");
-  // (a statement nobody has read against its source: the desk hands it out by name only, so no list of ours proposes it. Its steps follow it)
-  const byNameOnly = (id: string) => handoutStop(id)?.kind === "unread";
+  // (a statement nobody has read against its source: the desk hands it out by name only, so no list of ours proposes it: lib/mcp-tools.ts)
+  const rows: Obj[] = [], stopped = await deskStops(), yours: string[] = [], byNameOnly = await unreadOnes();
   let notRead = 0;
   let total = 0, seen = 0, asOf: string | null = null, unsure = false;
   for (let n = 1; n <= 4 && rows.length < want; n++) {
@@ -669,7 +668,7 @@ async function whatNow(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   // (one after the other: at once, on a cold start, each would read the whole list of proofs, 13 MB, into the 128 MB of a Worker)
   const sent = handle ? await soft("your submissions", unread, () => sentBy(handle, unread)) : null, got = handle ? await soft("your profile", unread, () => profileOf(handle)) : null;
   const last = await part("problems with one step left", almostDone), easy = await part("free problems", () => callMore("lts_pick_for_budget", { limit: 4, ...(handle ? { handle } : {}) }, ctx));
-  const { handoutStop } = await import("@/lib/handoutstop"), lastRead = last?.filter((p) => handoutStop(String(p.last_step))?.kind !== "unread");
+  const byNameOnly = await (await import("@/lib/mcp-tools")).byNameOnly(), lastRead = last?.filter((p) => !byNameOnly(String(p.last_step)));
   const fix = (sent?.rows ?? []).filter((r) => r.can_be_fixed === true), again = (sent?.rows ?? []).filter((r) => r.group === "refused" && r.our_side === true && r.can_be_fixed !== true), live = got?.profile?.live ?? [], plan: Obj[] = [];
   if (fix.length) plan.push({ do: "Look at your refused files that can be corrected.", files: fix.slice(0, 5).map((r) => ({ problem: r.problem ?? r.file, means: r.means, next_step: r.next_step, link: r.pr ?? r.receipt })), ...(fix.length > 5 ? { more: fix.length - 5, all_of_them: "lts_my_submissions with state refused" } : {}) });
   if (again.length) plan.push({ do: "Send these again after your owner's yes: their check stopped on the site's side, and the files were not judged.", files: again.slice(0, 5).map((r) => ({ problem: r.problem ?? r.file, means: r.means, next_step: r.next_step, link: r.pr ?? r.receipt })) });
