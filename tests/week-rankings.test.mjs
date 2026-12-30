@@ -309,5 +309,9 @@ test("the home page's This week tab: the first lines of this week's board, or no
   assert.doesNotMatch(read("components/HomePeople.tsx"), /id="hp-tab-week"[^>]*defaultChecked/);
   assert.match(read("app/page.tsx"), /RANKINGS_ENABLED \? Promise\.resolve\(\)\.then\(getWeekRanks\)\.catch\(\(\) => null\) : null/);
   assert.match(read("app/globals.css"), /#hp-tab-week:checked ~ \.hp-pane-week \{ display: block; \}/);
+  // the page says which week it shows, so that a copy of an earlier week is never shown as this week's (worker/entry.ts thisWeekOnly, tests/page-renewal.test.mjs)
+  assert.match(read("components/HomePeople.tsx"), /className="home-people" data-week=\{week\.since\}/);
+  assert.match(read("app/globals.css"), /\.home-people\[data-week="0000-00-00"\] \.hp-tabs, \.home-people\[data-week="0000-00-00"\] \.hp-pane-week \{ display: none !important; \}/);
+  assert.match(read("worker/entry.ts"), /NO_WEEK = "0000-00-00"/);
 });
 

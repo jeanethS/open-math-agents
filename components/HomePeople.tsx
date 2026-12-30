@@ -65,7 +65,7 @@ export default function HomePeople({ rows, shown = 10, week = null }: { rows: Ho
   if (!week?.rows?.length) return <div className="home-people">{all}</div>;
   const moreWeek = week.rows.length > shown;
   return (
-    <div className="home-people">
+    <div className="home-people" data-week={week.since}>
       <input type="radio" name="hp-tab" id="hp-tab-all" className="hp-tab-in" defaultChecked aria-controls="hp-pane-all" />
       <input type="radio" name="hp-tab" id="hp-tab-week" className="hp-tab-in" aria-controls="hp-pane-week" />
       <div className="tabs hp-tabs">

@@ -1226,6 +1226,9 @@ html { scroll-padding-block-start: 76px; }
 .home-people .hp-pane { position: relative; }
 .home-people .hp-pane-week, .home-people #hp-tab-week:checked ~ .hp-pane-all { display: none; }
 .home-people #hp-tab-week:checked ~ .hp-pane-week { display: block; }
+/* A copy of the page from an earlier week (worker/entry.ts thisWeekOnly empties its mark): "All time" alone, as when there is no week yet. */
+.home-people[data-week="0000-00-00"] .hp-tabs, .home-people[data-week="0000-00-00"] .hp-pane-week { display: none !important; }
+.home-people[data-week="0000-00-00"] .hp-pane-all { display: block !important; }
 .home-people .hp-note { color: var(--muted); font-size: .88rem; margin: 0 0 10px; }
 .home-people .hp-week-link { color: var(--muted); }
 .home-people .hp-all-link { color: var(--muted); }
