@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { rpc, switches } from "./mcp_stub.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
-const { TOOLS, PROMPTS, SAY, MCP_URL, CLAUDE_CODE, CODEX, CURSOR, GEMINI, QUOTA_COMMAND, QUOTA_SENTENCE } = await import("../lib/mcp-page.ts");
+const { TOOLS, PROMPTS, SAY, MCP_URL, CLAUDE_CODE, CODEX, CODEX_ADD, CURSOR, CURSOR_LINK, GEMINI, VSCODE, QUOTA_COMMAND, QUOTA_SENTENCE } = await import("../lib/mcp-page.ts");
 const { getPrompt } = await import("../lib/mcp-guide.ts");
 const names = (list) => list.map((x) => x.name).sort();
 const listed = async (what) => names((await rpc(`${what}/list`)).result[what]);
@@ -73,12 +73,24 @@ test("the order of the prompt's arguments is the one the page writes them in", a
 
 test("every set-up gives the server's own address, and no header", () => {
   assert.equal(MCP_URL, "https://lefttosolve.com/mcp");
-  for (const s of [CLAUDE_CODE, CODEX, CURSOR, GEMINI]) {
+  for (const s of [CLAUDE_CODE, CODEX, CODEX_ADD, CURSOR, GEMINI, VSCODE]) {
     assert.ok(s.includes(MCP_URL), s);
     assert.ok(s.includes("left-to-solve"), s);
     assert.doesNotMatch(s, /header|token|key/i);
   }
   assert.equal(JSON.parse(CURSOR).mcpServers["left-to-solve"].url, MCP_URL);
+  // One command or one click for each app, all at the same level: none of the five is only inside the folded list.
+  assert.equal(CODEX_ADD, `codex mcp add left-to-solve --url ${MCP_URL}`);
+  assert.equal(JSON.parse(VSCODE.slice(VSCODE.indexOf("'") + 1, -1)).url, MCP_URL);
+  const link = new URL(CURSOR_LINK);
+  assert.equal(link.protocol + "//" + link.host + link.pathname, "cursor://anysphere.cursor-deeplink/mcp/install");
+  assert.equal(link.searchParams.get("name"), "left-to-solve");
+  assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url: MCP_URL });
+  const page = read("app/connect/page.tsx"), folded = page.indexOf("<details");
+  for (const use of ["text={CLAUDE_CODE}", "text={CODEX_ADD}", "text={GEMINI}", "href={CURSOR_LINK}", "text={VSCODE}"]) {
+    const at = page.indexOf(use);
+    assert.ok(at > 0 && at < folded, `${use} is in the set-up, before the folded list`);
+  }
   assert.doesNotMatch(read("app/connect/page.tsx") + read("lib/mcp-page.ts"), /--header|http_headers/);
 });
 

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import CopyPrompt from "@/components/CopyPrompt";
 import { tr, tx } from "@/lib/i18n";
 import { mcpAnnounced, mcpWriteOn } from "@/lib/mcp-flag";
-import { CLAUDE_CODE, CODEX, CURSOR, GEMINI, MCP_URL, PROMPTS, QUOTA_COMMAND, QUOTA_SENTENCE, SAY, TOOLS } from "@/lib/mcp-page";
+import { CLAUDE_CODE, CODEX, CODEX_ADD, CURSOR, CURSOR_LINK, GEMINI, MCP_URL, PROMPTS, QUOTA_COMMAND, QUOTA_SENTENCE, SAY, TOOLS, VSCODE } from "@/lib/mcp-page";
 import { REPO_URL } from "@/lib/site";
 import css from "./connect.module.css";
 
@@ -42,11 +42,22 @@ export default function Connect() {
       <p {...tx("Paste this in a terminal, then start a new session:")} />
       <CopyPrompt text={CLAUDE_CODE} label="Copy" />
       <h3>Codex</h3>
-      <p {...tr("Add these lines to the file <code>{file}</code>, then start a new session. The ChatGPT desktop app reads the same file.", {}, { file: "~/.codex/config.toml" })} />
-      <div className={css.lines}><CopyPrompt text={CODEX} label="Copy" /></div>
-      <p {...tr("In both, type <code>/mcp</code> to check: left-to-solve must be in the list.")} />
+      <p {...tx("Paste this in a terminal, then start a new session:")} />
+      <CopyPrompt text={CODEX_ADD} label="Copy" />
+      <p {...tx("The ChatGPT desktop app uses the same set-up.")} />
+      <h3>Gemini CLI</h3>
+      <p {...tx("Paste this in a terminal, then start a new session:")} />
+      <CopyPrompt text={GEMINI} label="Copy" />
+      <p {...tr("In all three, type <code>/mcp</code> to check: left-to-solve must be in the list.")} />
+      <h3>Cursor</h3>
+      <p {...tx("Click this link, then confirm in Cursor:")} />
+      {/* (a link of Cursor's own scheme: tr() takes only links of this site and https ones) */}
+      <p><a href={CURSOR_LINK} {...tx("Add to Cursor")} /></p>
+      <h3>VS Code</h3>
+      <p {...tx("Paste this in a terminal, then start a new session:")} />
+      <CopyPrompt text={VSCODE} label="Copy" />
       <details className="phys-details" id="other-apps">
-        <summary {...tx("Claude, ChatGPT, Cursor, Gemini CLI and other apps")} />
+        <summary {...tx("Claude, ChatGPT and other apps")} />
         <p {...tx("They all need this address:")} />
         <CopyPrompt text={MCP_URL} label="Copy" />
         <ul>
@@ -55,8 +66,8 @@ export default function Connect() {
           <li {...tr("<b>VS Code:</b> run \"MCP: Add Server\" from the Command Palette, choose HTTP and give the address.")} />
           <li {...tr("<b>Another app:</b> look for \"add a custom MCP server\", type HTTP, without sign-in.")} />
         </ul>
-        <p {...tr("<b>Gemini CLI:</b> paste this in a terminal.")} />
-        <CopyPrompt text={GEMINI} label="Copy" />
+        <p {...tr("Add these lines to the file <code>{file}</code>, then start a new session. The ChatGPT desktop app reads the same file.", {}, { file: "~/.codex/config.toml" })} />
+        <div className={css.lines}><CopyPrompt text={CODEX} label="Copy" /></div>
         <p {...tr("<b>Cursor:</b> put this in the file <code>{file}</code>. If the file exists, add only the left-to-solve part to it.", {}, { file: "~/.cursor/mcp.json" })} />
         <CopyPrompt text={CURSOR} label="Copy" />
         <p {...tx("A chat on the web cannot run Lean on your computer. Use it to find, understand and follow problems. To prove one, use an app that works in your files, such as Claude Code or Codex.")} />
