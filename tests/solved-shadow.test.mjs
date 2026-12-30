@@ -1,0 +1,149 @@
+// node --experimental-strip-types --test tests/solved-shadow.test.mjs
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const tool = fileURLToPath(new URL("../tools/solved-shadow.mjs", import.meta.url));
+const merged = "2026-12-23T12:00:00.000Z", now = Date.parse("2026-12-24T12:00:00Z");
+const clock = "data:text/javascript," + encodeURIComponent(`Date.now = () => ${now}`);
+const solved = (problem_id, polarity = "proof") => ({ problem_id, polarity });
+const proof = (pr, id, polarity = "proof") => ({
+  pr, id, kind: "proof", path: `proofs/${id}.lean`, polarity, merged_at: merged, hyps: null,
+  handle: "synthetic", agent: null, model: null,
+});
+const reduction = (pr, id) => ({ ...proof(pr, id), kind: "reduction", path: `reductions/${id}.lean`, hyps: 2 });
+const ids = ["Base", "Root", "Other", "oeis-a338060", "oeis-a338059"];
+const digest = (raw) => createHash("sha256").update(raw).digest("hex");
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "solved-shadow-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const input = join(dir, "input"), state = join(dir, "state");
+  mkdirSync(input);
+  const at = now - 1000;
+  const live = { at, value: { countedAt: at, solved: [solved("Base"), solved("Root")] } };
+  const data = {
+    "stats.db": { solved: [solved("Base")] },
+    "solved_compact.db": [["Base", "synthetic", null, null, 0, "g:900", 1, merged]],
+    "steps_compact.db": [["Other.R1.H1", 1, 0, "synthetic", merged, "g:899"]],
+    "catalog.json": ids.map((id) => ({ id, kind: "open", difficulty: 30 })),
+    "live.json": live,
+  };
+  function shard(prefix, list) {
+    const v = digest(JSON.stringify(list));
+    data[prefix === "s" ? "meta" : "bmeta"] = {
+      v: 1, at: merged, count: list.length, shards: list.length ? { 0: { n: list.length, v } } : {},
+    };
+    if (list.length) data[prefix + "0"] = { v, list };
+  }
+  shard("s", [proof(1, "Root")]);
+  shard("b", []);
+
+  function run(status, options = {}) {
+    const files = {};
+    for (const [name, value] of Object.entries(data)) {
+      const raw = JSON.stringify(value);
+      writeFileSync(join(input, name), raw);
+      files[name] = digest(raw);
+    }
+    const manifest = { v: 1, at: now, main: "a".repeat(40), db: "synthetic-1", complete: true, splitClose: "0", files, ...options };
+    writeFileSync(join(input, "manifest.json"), JSON.stringify(manifest));
+    const args = ["--experimental-strip-types", "--import", clock, tool, input, state];
+    const r = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(r.status, { match: 0, different: 1, unknown: 2 }[status], r.stderr || r.stdout);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.status, status);
+    if (status === "unknown") return;
+    const { missing, extra, polarity, reused } = result;
+    return { missing, extra, polarity, reused };
+  }
+  return { data, live, shard, run };
+}
+
+test("closing nested reductions, then removing one proof withdraws both closures", (t) => {
+  const { live, shard, run } = fixture(t);
+  const h1 = "Root.R1.H1", h2 = "Root.R1.H2", a = h1 + ".R1.H1", b = h1 + ".R1.H2";
+  shard("b", [reduction(1, "Root.R1"), reduction(2, h1 + ".R1")]);
+  const leaves = [proof(3, h2), proof(4, a), proof(5, b)];
+  shard("s", leaves);
+  live.value.solved.push(...[h1, h2, a, b].map((id) => solved(id)));
+  assert.deepEqual(run("match"), { missing: 0, extra: 0, polarity: 0, reused: false });
+  shard("s", leaves.slice(0, 2));
+  assert.deepEqual(run("different"), { missing: 0, extra: 3, polarity: 0, reused: false });
+});
+
+test("after Dec 22 a solved twin blocks closure using the live correction at the earlier backfill time", (t) => {
+  const { live, shard, run } = fixture(t);
+  const first = "oeis-a338060", twin = "oeis-a338059", a = twin + ".R1.H1", b = twin + ".R1.H2";
+  // PR 1 is corrected after the reduction. Keeping only the live timestamp would close the twin.
+  shard("b", [{ ...proof(1, "Root"), merged_at: "2026-12-23T11:59:58.000Z" }]);
+  const split = { ...reduction(2, twin + ".R1"), merged_at: "2026-12-23T11:59:59.000Z" };
+  shard("s", [proof(1, first), split, proof(3, a), proof(4, b)]);
+  live.value.solved = [solved("Base"), solved(first), solved(a), solved(b)];
+  run("match");
+  // Both versions now postdate the split, so the two proved steps also close the twin.
+  shard("b", [proof(1, "Root")]);
+  assert.deepEqual(run("different"), { missing: 1, extra: 0, polarity: 0, reused: false });
+});
+
+test("a disproof blocks closure and changing only the reference reuses the computed set", (t) => {
+  const { live, shard, run } = fixture(t);
+  const a = "Root.R1.H1", b = "Root.R1.H2";
+  shard("s", [reduction(1, "Root.R1"), proof(2, a), proof(3, b, "disproof")]);
+  live.value.solved = [solved("Base"), solved(a), solved(b, "disproof")];
+  run("match");
+  live.value.solved = [solved("Root"), solved(b)];
+  assert.deepEqual(run("different"), { missing: 2, extra: 1, polarity: 1, reused: true });
+});
+
+test("a withdrawn database solution cannot persist in cached output", (t) => {
+  const { data, live, run } = fixture(t);
+  data["stats.db"].solved.push(solved("Other"));
+  data["solved_compact.db"].push(["Other", "synthetic", null, null, 0, "g:901", 1, merged]);
+  live.value.solved.push(solved("Other"));
+  run("match");
+  data["stats.db"].solved.pop();
+  data["solved_compact.db"].pop();
+  assert.deepEqual(run("different"), { missing: 0, extra: 1, polarity: 0, reused: false });
+});
+
+test("a cached ledger must still predate the supplied capture", (t) => {
+  const { data, run } = fixture(t);
+  data.meta.at = new Date(now - 100).toISOString();
+  run("unknown", { at: now - 200 });
+  run("match");
+  run("unknown", { at: now - 200 });
+});
+
+test("a cached match cannot hide a missing shard or stale comparison", (t) => {
+  const { data, live, run } = fixture(t);
+  run("match");
+  live.at = live.value.countedAt = now - 301000;
+  run("unknown");
+  live.at = live.value.countedAt = now - 1000;
+  data.meta.shards[1] = { n: 1, v: "unavailable" };
+  data.meta.count++;
+  run("unknown");
+});
+
+for (const [reason, corrupt] of Object.entries({
+  "incomplete manifest": () => ({ complete: false }),
+  "stale capture": () => ({ at: now - 300000 }),
+  "future capture": () => ({ at: now + 60000 }),
+  "stale reference": ({ live }) => { live.at = live.value.countedAt = now - 300000; },
+  "future reference": ({ live }) => { live.at = live.value.countedAt = now + 60000; },
+  "duplicate reference": ({ live }) => { live.value.solved.push(solved("Base")); },
+  "duplicate database row": ({ data }) => { data["stats.db"].solved.push(solved("Base")); },
+  "missing compact steps": ({ data }) => { data["steps_compact.db"] = []; },
+  "duplicate PR": ({ shard }) => { shard("s", [proof(1, "Root"), proof(1, "Other")]); },
+  "truncated shard": ({ data }) => { data.s0.list.pop(); },
+  "wrong shard version": ({ data }) => { data.s0.v = "wrong"; },
+})) test(`unknown for ${reason}`, (t) => {
+  const f = fixture(t);
+  f.run("unknown", corrupt(f));
+});
