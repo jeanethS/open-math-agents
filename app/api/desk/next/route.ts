@@ -383,11 +383,16 @@ async function handle(req: Request, trace: Trace) {
   }
 
   // A biology request reads nothing of the mathematics desk: its live map is the biology desk's (lib/db.ts, its own
-  // database once bound), and neither the solved list (getStats merges the whole credit ledger: seconds of CPU on a cold
-  // instance) nor the pending proofs apply to it (a biology problem's status comes from the biology repository).
+  // database once bound), and neither the solved list nor the pending proofs apply to it (a biology problem's status comes
+  // from the biology repository). The solved list is the last copy, never made here from the ledger (lib/db.ts deskSolved).
   const [live, stats, pending] = bioReq
     ? [await getLiveMap("bio"), NO_STATS, new Map() as Awaited<ReturnType<typeof getPending>>]
-    : await Promise.all([getLiveMap(), getStats(), getPending()]);
+    : await Promise.all([getLiveMap(), getStats("desk"), getPending()]);
+  if (!stats) {
+    const r = json({ error: "desk_unavailable", hint: "The desk cannot read which problems are already solved right now, so it hands out nothing. Try again in 30 seconds." }, 503);
+    r.headers.set("Retry-After", "30");
+    return r;
+  }
   const solved = solvedIds(stats.solved);
   const refuted = snapshotRefutations(stats.solved);
   const blocked = (step: Pick<Step, "id" | "blocked">) => step.blocked || stepOnRefutedBranch(step.id, refuted);

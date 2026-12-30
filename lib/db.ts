@@ -1112,11 +1112,39 @@ const statsMerged = (opts: { staleFor?: number; keepFor?: number }) =>
  * date that is gone after 20 minutes. */
 const statsOut = (s: Stats): Stats => (liveCopyOn() ? { ...s, countedAt: Date.now() } : s);
 // How long past its 5 minutes the merged stats may still be shown by getStatsForPage while they are redone in the
-// background (the colo keeps every copy that long). getStats itself (the desk, which skips solved problems with it, the
-// APIs and the other pages) stays at most 5 minutes old, as before.
+// background (the colo keeps every copy that long). getStats itself stays at most 5 minutes old, as before (the desk: deskSolved).
 const STATS_PAGE_STALE = 900;
-/** The site's counters merged with the ledger (one read, shared by the desk, the APIs and the pages): 5 minutes. */
-export const getStats = () => withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
+/** The site's counters merged with the ledger (one read, shared by the APIs and the pages): 5 minutes. "desk": what it skips (deskSolved). */
+export function getStats(): Promise<Stats>;
+export function getStats(reader: "desk"): Promise<DeskSolved | null>;
+export function getStats(reader?: "desk"): Promise<Stats | DeskSolved | null> {
+  return reader === "desk" && liveCopyOn() ? deskSolved() : withLiveCounts(statsMerged({ keepFor: STATS_PAGE_STALE }));
+}
+type DeskSolved = Pick<Stats, "solved">;
+/** Up to this age the last copy is enough for the desk even when the database does not answer: whatever it hands out is looked up on main and in
+ * the site's queue first, and the claim itself refuses what the database has as solved, proof or disproof (app/api/desk/next). */
+const DESK_LIST_MS = 1_200_000;
+let DESK_BOTH: { old: Stats["solved"]; db: Stats["solved"]; solved: Stats["solved"] } | null = null;
+/**
+ * (LIVE_COPY) The desk's solved list, never from the ledger (30 Dec 2026: nearly every /api/desk/next answered 503, error 1102: the copy was over
+ * 5 minutes old and the request built the ledger). The last copy; over 5 minutes old, with the database's own list added: it has every credit
+ * since, and what the claim does not look at, a problem closed or a sibling step disproved above or beside a step. Null, nothing is handed
+ * out: no copy, or one over 20 minutes old and no recent answer of the database.
+ */
+async function deskSolved(): Promise<DeskSolved | null> {
+  const copy = await keptCopy<Stats>(STATS_KEY, KEPT_FOR * 1000, "value").catch(() => null);
+  const old = copy?.value.solved;
+  if (!copy || !old?.length) return null;
+  const age = Date.now() - copy.at;
+  if (age < MERGE_TTL) return { solved: old };
+  const db = (await statsDb()).solved;
+  if (!db.length || Date.now() - (readAt("stats", {}) ?? 0) >= DESK_LIST_MS) return age < DESK_LIST_MS ? { solved: old } : null;
+  if (DESK_BOTH?.old !== old || DESK_BOTH.db !== db) {
+    const have = new Set(db.map((s) => s.problem_id));
+    DESK_BOTH = { old, db, solved: [...db, ...old.filter((s) => !have.has(s.problem_id))] };
+  }
+  return { solved: DESK_BOTH.solved };
+}
 /** getStats for display where a figure a few minutes old is harmless (/contributors shows only its "ever joined"
  * count): past 5 minutes the last copy is shown at once (up to STATS_PAGE_STALE) and the merge is redone in the
  * background. 9 Dec: without it a tab click on /contributors waited for the whole ledger merge whenever the stats were
@@ -1185,7 +1213,7 @@ function solvedFromBase(): Solved[] | null {
 }
 // How long past its 5 minutes the merged solved list may still be shown by getSolvedForPage while it is redone in the
 // background. The colo keeps its copy that long for every reader, but only getSolvedForPage is ever served one past
-// 5 minutes: getSolved (agents' briefs, /api/problems/[id], certificates) and getStats (which the desk
+// 5 minutes: getSolved (agents' briefs, /api/problems/[id], certificates) and getStats (which the APIs
 // uses to skip solved problems) stay at most 5 minutes old.
 const SOLVED_PAGE_STALE = 1800;
 /** How long its shared copies stay: with LIVE_COPY as long as the statistics (KEPT_FOR), for the pages that date them. */
@@ -1611,7 +1639,8 @@ async function statsFromList(after: number): Promise<boolean> {
     }
     return { add, today, at: list.at };
   })();
-  if (!extra) return false;
+  // (never over a newer copy that another run stored meanwhile, as far as KV shows it here: a write is seen up to about a minute late)
+  if (!extra || await globalCopyAt(STATS_KEY) >= extra.at) return false;
   const value: Stats = { ...s, solved: [...s.solved, ...extra.add], solvedToday: s.solvedToday + extra.today, contributors: Math.max(s.contributors, joined), countedAt: extra.at };
   const writes: Promise<boolean>[] = [];
   return await renewGlobal(STATS_KEY, 300, KEPT_FOR, async () => ({ value, ok: true }), writes, extra.at) && (await Promise.all(writes)).every(Boolean);
@@ -1817,7 +1846,8 @@ export async function isActive(id: string, old = false): Promise<boolean> {
   if (ACTIVE && Date.now() - ACTIVE.at < MERGE_TTL) return holds(ACTIVE.set);
   const t = await sharedCopy<string[]>(ACTIVE_KEY, 300);
   const held = t && !("value" in t) ? holdsId(t, id) : null;
-  return held ?? (old && !t && liveCopyOn() ? true : holds(await getActiveIds()));
+  if (held === null && old && liveCopyOn()) return !t || !("value" in t) || !t.value.length || t.value.includes(id);
+  return held ?? holds(await getActiveIds());
 }
 
 /** The desk's own calls, for lib/team.ts (the team board of supabase/pending-review/022_swarm.sql): the cached read or
