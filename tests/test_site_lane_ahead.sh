@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 Q = os.environ["Q"]; L = threading.Lock(); LEASE = float(os.environ["LEASE"])
 def log(o):
-    with open(Q + ".log", "a") as f: f.write(json.dumps(dict(o, t=time.time())) + "\n")
+    with open(Q + ".log", "a") as f: f.write(json.dumps(dict(o, t=time.time_ns())) + "\n")
 def held(st, c): return sorted(int(s) for s, x in st.items() if x["state"] == "claimed" and x["claim"] == c and x["until"] > time.time())
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -54,7 +54,7 @@ class H(BaseHTTPRequestHandler):
                 for r in b["results"]:
                     ok = r["seq"] in h; res.append({"seq": r["seq"], "ok": ok})
                     if ok: st[str(r["seq"])].update(state="landed" if r["outcome"] == "landed" else "queued", claim="", until=0)
-                    log({"a": "report", "claim": c, "seq": r["seq"], "outcome": r["outcome"], "ok": ok, "reason": r.get("reason")})
+                    log({"a": "report", "claim": c, "seq": r["seq"], "outcome": r["outcome"], "sha": r.get("sha"), "ok": ok, "reason": r.get("reason")})
                 out = {"ok": True, "results": res}
             with open(Q + "/state.tmp", "w") as f: json.dump(st, f)
             os.replace(Q + "/state.tmp", Q + "/state.json")
@@ -78,13 +78,13 @@ exit 1
 GH
 # (tools/batch_lib.sh _sob_clock_ok asks github.com for the time: no answer at once, so each run lists for itself; no network)
 printf '#!/usr/bin/env bash\n[[ " $* " != *" https://github.com "* ]] || exit 7\nexec %s "$@"\n' "$(command -v curl)" > "$fx/bin/curl"
-# the check with Lean here: when it began and ended ($fx/checks: "<file> <begin> <end>"), as long as $fx/long says for a
+# the check with Lean here: when it began and ended ($fx/checks: "<file> <begin> <end>" in ns), as long as $fx/long says for a
 # file whose text is "longcheck"
 cat > "$fx/check.sh" <<CH
 #!/usr/bin/env bash
-c=\$4; f=\$(git -C "\$WS" diff --name-only "\$c^" "\$c"); b=\$(date +%s); echo "\$f" >> "$fx/began"
+c=\$4; f=\$(git -C "\$WS" diff --name-only "\$c^" "\$c"); b=\$(date +%s%N); echo "\$f" >> "$fx/began"
 git -C "\$WS" show "\$c:\$f" | grep -q longcheck && sleep "\$(cat "$fx/long")"
-sleep 1; echo "\$f \$b \$(date +%s)" >> "$fx/checks"; echo '{"verdict":"accepted","reason":"official"}'
+sleep 1; echo "\$f \$b \$(date +%s%N)" >> "$fx/checks"; echo '{"verdict":"accepted","reason":"official"}'
 CH
 chmod +x "$fx/bin/gh" "$fx/bin/curl" "$fx/check.sh"; export CHECK="$fx/check.sh" PATH="$fx/bin:$PATH"
 cp "$here"/tools/{site_lane.sh,site_batch.sh,site_batch_remote.sh,site_split.sh,site_lane_release.sh,batch_lib.sh,leanfast.py} "$fx/repo/tools/"
@@ -114,15 +114,51 @@ taken() { [[ $(claims | wc -w) -ge $1 ]]; }
 began() { grep -q "$1" "$fx/began"; }
 nine() { printf '%s\n' "11 n1 0 a1" "12 n2 9 longcheck" "13 n3 0 a3" "14 n4 9 b1" "15 n5 0 b2" "16 n6 0 b3" "17 n7 9 c1" "18 n8 0 c2" "19 n9 0 c3"; }
 
+# Require the actual check from this run. Keep both clocks in integer nanoseconds: claims can be in the same second.
+check_order() {
+  python3 -I - "$fx/checks" "$Q.log" "$1" "$2" <<'PY'
+import json, re, sys, time
+checks, log, mode, since = sys.argv[1:]
+now = time.time_ns()
+claims = [row for row in map(json.loads, open(log)) if row["a"] == "claim"]
+assert all(type(r["t"]) is int and int(since) <= r["t"] <= now for r in claims)
+assert all(re.fullmatch("c[0-9]{15,24}", r["claim"]) for r in claims)
+taken = [r for r in claims if r["seqs"]]
+assert len({r["claim"] for r in taken}) == len(taken), "reused claim ID"
+rows = [line.split() for line in open(checks)]
+def checked(name):
+    matches = [r for r in rows if r and r[0] == "statements/" + name + ".lean"]
+    assert len(matches) == 1 and len(matches[0]) == 3, matches
+    _, start, end = matches[0]
+    assert all(re.fullmatch("[1-9][0-9]*", t) for t in (start, end)), matches
+    assert claims[0]["t"] <= int(start) < int(end) <= now, matches
+    return int(start), int(end)
+
+assert claims and claims[0]["seqs"] == [11, 12, 13]
+_, end = checked("n2")
+if mode == "ahead":
+    times = [r["t"] for r in taken]
+    assert len(times) == 3 and all(t // 10**9 < end // 10**9 - 60 for t in times), times
+    b2, e2 = checked("n4")
+    b3, _ = checked("n7")
+    assert b2 >= end and b3 >= e2, rows
+else:
+    # Even an empty attempt before completion is too early. Off must exercise a second claim.
+    assert mode == "no-room" or len(claims) >= 2
+    if len(claims) >= 2:
+        assert claims[1]["seqs"] == [14, 15, 16]
+    assert all(r["t"] >= end for r in claims[1:]), rows
+PY
+}
+
 # 1. Nine files, three a claim, one of each claim checked here; the first claim's check takes 95 s, longer than the 75 s
 # lease the others hold meanwhile
 nine | setup; echo 95 > "$fx/long"; RC=0
+t0=$(date +%s%N)
 SITE_LANE_AHEAD=1 SITE_LANE_SECONDS=112 bash "$fx/repo/tools/site_lane.sh" > "$fx/out" 2> "$fx/err" || RC=$?
 (( RC == 0 )) || fail "the lane's exit $RC: $(says)"
 [[ $(claims) == "11,12,13 14,15,16 17,18,19 " ]] || fail "order: not the oldest first, or a file claimed twice: $(claims)"
-read -r _ b1 e1 < <(grep n2 "$fx/checks"); read -r _ b2 e2 < <(grep n4 "$fx/checks"); read -r _ b3 e3 < <(grep n7 "$fx/checks")
-jq -se --argjson e "${e1:-0}" '[.[] | select(.a == "claim" and (.seqs | length) > 0) | .t] | length == 3 and all(. < $e - 60)' "$Q.log" > /dev/null || fail "ahead: the later claims were not taken while the first was checked"
-[[ -n ${e1:-} && -n ${b2:-} && -n ${b3:-} ]] && (( b2 >= e1 && b3 >= e2 )) || fail "two claims checked here at once: $(tr '\n' ';' < "$fx/checks")"
+check_order ahead "$t0" || fail "ahead: late claims, overlapping checks or missing evidence: $(claims)"
 [[ $(landed) =~ ^1[123]\ 1[123]\ 1[123]\ 1[456]\ 1[456]\ 1[456]\ 1[789]\ 1[789]\ 1[789]\ $ && $(landed | tr ' ' '\n' | sort -u | grep -c .) == 9 ]] || fail "landing: not in claim order, each once: $(landed)"
 ! grep -q '"a": "lapsed"' "$Q.log" || fail "leases: one ran out under a waiting claim: $(grep lapsed "$Q.log")"
 for n in 2 3; do c=$(jq -r 'select(.a == "claim" and (.seqs | length) > 0) | .claim' "$Q.log" | sed -n "${n}p"); (( $(jq -c --arg c "$c" 'select(.a == "renew" and .claim == $c)' "$Q.log" | wc -l) >= 1 )) || fail "leases: claim $n never renewed"; done
@@ -144,20 +180,40 @@ echo 0 > "$fx/long"
 SITE_LANE_AHEAD=1 SITE_LANE_SECONDS=45 bash "$fx/repo/tools/site_lane.sh" > "$fx/out" 2> "$fx/err"
 [[ $(landed | tr ' ' '\n' | sort | grep . | tr '\n' ' ') == "11 12 13 14 15 16 17 18 19 " ]] || fail "cut: the next run did not land each file once: $(landed) / $(says)"
 
-# 2b. Cut after a file landed whose report was lost: it is reported landed, never given back
-nine | setup; echo 0 > "$fx/long"
-SITE_LANE_AHEAD=1 SITE_LANE_SECONDS=1 bash "$fx/repo/tools/site_lane.sh" > "$fx/out" 2> "$fx/err"
-c=$(jq -r 'select(.a == "claim") | .claim' "$Q.log" | head -1); [[ $(landed) == *"11 "* ]] || fail "2b: 11 did not land: $(says)"
-jq --arg c "$c" --argjson u "$(( $(date +%s) + 60 ))" '.["11"].state = "claimed" | .["11"].claim = $c | .["11"].until = $u' "$Q/state.json" > "$fx/s" && mv "$fx/s" "$Q/state.json"
-mkdir -p "$fx/bc.ov/held"; printf 'claim=%s\nreceipts=11\n' "$c" > "$fx/bc.ov/held/1"; bash "$fx/repo/tools/site_lane_release.sh" 2> "$fx/rel"
-[[ $(jq -r '.["11"].state' "$Q/state.json") == landed ]] || fail "2b: a landed file was given back: $(tail -4 "$fx/rel")"
+# 2b. Lose the report for 11. Use the claim that actually landed it in 2, not just the first claim we saw.
+recover_landed() {
+  local c sha
+  c=$(jq -er '.["11"] | select(.state == "landed") | .claims[-1]' "$Q/state.json") || return 1
+  [[ $c =~ ^c[0-9]{15,24}$ ]] || return 1
+  sha=$(git --git-dir="$fx/origin.git" log --format=%H --all-match \
+    --grep='^Receipt: 11 statements/n1\.lean ' --grep="^\[site\] [0-9][0-9]* files (claim $c)$" main) || return 1
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 1
+  jq -se --arg c "$c" --arg sha "$sha" '
+    any(.a == "claim" and .claim == $c and (.seqs | index(11) != null)) and
+    [.[] | select(.a == "report" and .seq == 11 and .ok == true and .outcome == "landed") | [.claim, .sha]] == [[$c, $sha]]
+  ' "$Q.log" >/dev/null || return 1
+
+  # Put it back on lease. Only a fresh, accepted report from the give-back can satisfy the check.
+  [[ -d $fx/bc.ov/held && -z $(ls "$fx/bc.ov/held") ]] || return 1
+  mv "$Q.log" "$fx/cut.log" || return 1
+  jq --arg c "$c" --argjson u "$(( $(date +%s) + 60 ))" '.["11"] += {state:"claimed", claim:$c, until:$u}' "$Q/state.json" > "$fx/s" || return 1
+  mv "$fx/s" "$Q/state.json" || return 1
+  printf 'claim=%s\nreceipts=11\n' "$c" > "$fx/bc.ov/held/1" || return 1
+  bash "$fx/repo/tools/site_lane_release.sh" || return 1
+  jq -se --arg c "$c" --arg sha "$sha" '
+    .[0].a == "renew" and .[0].held == [11] and all(.claim == $c and (.a == "renew" or .a == "report")) and
+    [.[] | select(.a == "report") | [.seq, .ok, .outcome, .sha]] == [[11, true, "landed", $sha]]
+  ' "$Q.log" >/dev/null &&
+    [[ $(jq -r '.["11"].state' "$Q/state.json") == landed && ! -e $fx/bc.ov/held/1 ]]
+}
+recover_landed 2> "$fx/rel" || fail "2b: could not recover the landing of 11: $(tail -4 "$fx/rel")"
 
 # 3. No room on the checking server for a claim ahead: none is taken, not even one to be checked here
 nine | setup; echo 8 > "$fx/long"; echo "echo 0 > '$MOCK_LF/room'" > "$MOCK_LF/onpost"
+t0=$(date +%s%N)
 SITE_LANE_AHEAD=1 SITE_LANE_SECONDS=14 bash "$fx/repo/tools/site_lane.sh" > "$fx/out" 2> "$fx/err"
 grep -q "no claim ahead: the checking server has no room" "$fx/err" || fail "no room: not said: $(says)"
-read -r _ _ e1 < <(grep n2 "$fx/checks")
-jq -se --argjson e "${e1:-0}" '[.[] | select(.a == "claim") | .t] | length >= 1 and (.[1:] | all(. >= $e))' "$Q.log" > /dev/null || fail "no room: a claim was taken all the same: $(claims)"
+check_order no-room "$t0" || fail "no room: missing or invalid check, or a claim taken ahead: $(claims)"
 
 # 4. A receipt on the record of another running claim of the lane goes back unchecked (held_twice)
 nine | setup; mkdir -p "$fx/ov/live" "$fx/ov/held"; : > "$fx/ov/live/1"; printf 'claim=c1\nreceipts=11 12\n' > "$fx/ov/held/1"; printf 'claim=c0\nreceipts=13\n' > "$fx/ov/held/0"
@@ -167,9 +223,9 @@ SITE_CLAIM_HELD_FILE="$fx/ov/held/2" bash "$fx/repo/tools/site_batch.sh" > "$fx/
 
 # 5. Off (SITE_LANE_AHEAD unset): the second claim only once the first one's checks are over, no record kept
 nine | setup; echo 5 > "$fx/long"
+t0=$(date +%s%N)
 SITE_LANE_SECONDS=14 bash "$fx/repo/tools/site_lane.sh" > "$fx/out" 2> "$fx/err"
-read -r _ _ e1 < <(grep n2 "$fx/checks")
-jq -se --argjson e "${e1:-0}" '[.[] | select(.a == "claim") | .t] | length >= 2 and (.[1:] | all(. >= $e))' "$Q.log" > /dev/null || fail "off: a claim was taken ahead: $(claims)"
+check_order off "$t0" || fail "off: missing or invalid check, or a claim taken ahead: $(claims)"
 [[ -z $(ls "$fx/bc.ov/held") && ! -e $fx/bc.ov/lane.pid ]] && ! grep -q "next claim may start: this one is sent" "$fx/err" || fail "off: records or marks of the switch"
 (( FAILS == 0 )) || { echo "$FAILS failures" >&2; exit 1; }
 echo "site lane ahead: all checks passed"
