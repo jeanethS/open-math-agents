@@ -2246,10 +2246,10 @@ export class D1SubmitStore implements SubmitStore, QueueStore, MainIndexStore {
    * The desk's WINDOW holds (lib/deskholds.ts, B(2)): per path and per handle (any case), the earliest receipt still
    * queued or claimed received at or after `since`, read from receipt `fromSeq` on (receiptSeqAtOrAfter: the index range
    * sub_receipts_path (path, seq) then covers only the window, not every receipt the path ever had). The same answer for
-   * every asker: the caller drops the asker's own and capped handles. shortSince (SITE_HOLD_LONG): per path and handle the
-   * earliest received at or after it as well, so a newer receipt still holds when the older one does not.
+   * every asker: the caller drops the asker's own and capped handles. Keep the earliest in each time band: an older
+   * receipt (a long hold or MCP's own-file warning) must never hide one in the last 24 hours.
    */
-  async deskWindowHolds(paths: string[], fromSeq: number, since: string, shortSince?: string) {
+  async deskWindowHolds(paths: string[], fromSeq: number, since: string, ...cuts: string[]) {
     await this.init();
     const out = new Map<string, { seq: number; handle: string; receivedAt: string }[]>();
     const uniq = [...new Set(paths)];
@@ -2259,8 +2259,8 @@ export class D1SubmitStore implements SubmitStore, QueueStore, MainIndexStore {
         `SELECT r.path, MIN(r.seq) AS seq, r.handle, r.received_at FROM sub_receipts r INDEXED BY sub_receipts_path
            CROSS JOIN sub_queue q ON q.seq = r.seq
          WHERE r.path IN (${chunk.map(() => "?").join(",")}) AND r.seq >= ? AND r.received_at >= ? AND q.state IN ('queued', 'claimed')
-         GROUP BY r.path, lower(r.handle)${shortSince === undefined ? "" : ", r.received_at >= ?"}`,
-      ).bind(...chunk, fromSeq, since, ...(shortSince === undefined ? [] : [shortSince])).all<{ path: string; seq: number; handle: string; received_at: string }>();
+         GROUP BY r.path, lower(r.handle)${", r.received_at >= ?".repeat(cuts.length)}`,
+      ).bind(...chunk, fromSeq, since, ...cuts).all<{ path: string; seq: number; handle: string; received_at: string }>();
       for (const x of r.results) {
         const l = out.get(x.path) ?? [];
         l.push({ seq: Number(x.seq), handle: x.handle, receivedAt: x.received_at });
