@@ -313,3 +313,126 @@ test("a graveyard or calendar read that fails pauses nobody; three failures of a
   assert.deepEqual(await ask("verdict", "write"), { ok: true });
   assert.deepEqual(await ask("graveyard", "read"), DB.graveyard);
 });
+
+const graveyardKey = 'v1:graveyard?{"limit":150}';
+const counts = { problem_id: "B", total: 3, seems_false: 1, missing_lemma: 1, too_hard: 0, broken: 0 };
+const releases = {
+  byProblem: [counts, { ...counts, problem_id: "A" }],
+  recent: [{ id: 1, problem_id: "A", handle: "private", reason: "too_hard", created_at: new Date(START).toISOString() }],
+};
+const request = (format = "json") => new Request("https://example.test/api/research/returns?format=" + format);
+
+test("valid desk IDs can populate the page even when both research exports must refuse them", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  const db = await load(n, "lib/db.ts");
+  const fetch = t.mock.method(g, "fetch");
+  DB.graveyard = {
+    byProblem: [counts, ...["-synthetic", ".example", "'example"].map(problem_id => ({ ...counts, problem_id }))],
+    recent: [{ ...releases.recent[0], problem_id: "-synthetic" }],
+  };
+  assert.deepEqual(await db.getGraveyard(), DB.graveyard);
+  assert.deepEqual(JSON.parse(kv.get(graveyardKey)).value, DB.graveyard);
+  for (const format of ["json", "csv"]) {
+    const r = await GET(request(format));
+    assert.equal(r.status, 503);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    assert.equal(r.headers.get("retry-after"), "60");
+    assert.deepEqual(await r.json(), { error: "temporarily_unavailable" });
+  }
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("one slow graveyard refresh survives the foreground deadline and restores both exports", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  const db = await load(n, "lib/db.ts");
+  const timeout = t.mock.method(AbortSignal, "timeout");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finish;
+  const fetch = t.mock.method(g, "fetch", () => new Promise(resolve => { finish = resolve; }));
+  const clients = Promise.all(Array.from({ length: 10 }, () => GET(request())));
+  await new Promise(setImmediate);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(timeout.mock.calls.map(c => c.arguments[0]), [3000]);
+  assert.equal(g.__pending.length, 1);
+  t.mock.timers.tick(1000);
+  for (const r of await clients) {
+    assert.equal(r.status, 503);
+    assert.equal(r.headers.get("retry-after"), "60");
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(fetch.mock.callCount(), 1);
+  finish(Response.json(releases));
+  await settle();
+  assert.deepEqual(JSON.parse(kv.get(graveyardKey)).value, releases);
+  assert.deepEqual(await db.getGraveyard(), releases);
+  const rows = (await (await GET(request())).json()).rows;
+  assert.deepEqual(rows.map(r => r.problem_id), ["A", "B"]);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  const peer = await load(++n, "app/api/research/returns/route.ts");
+  colo.clear();
+  assert.match(await (await peer.GET(request("csv"))).text(), /\r\nA,3,1,1,0,0,1\r\nB,3,1,1,0,0,1\r\n$/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("bad refreshes preserve yesterday's usable copy, back off locally, and never block peer recovery", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  const db = await load(n, "lib/db.ts");
+  const old = JSON.stringify({ at: now - DAY + 1, value: releases });
+  kv.set(graveyardKey, old);
+  const fetch = t.mock.method(g, "fetch");
+  const log = t.mock.method(console, "error", () => {});
+  DB.graveyard = { ...releases, byProblem: [{ ...counts, total: 1 }] };
+  assert.equal((await GET(request())).status, 200);
+  assert.equal(kv.get(graveyardKey), old);
+  assert.equal(colo.size, 0);
+  now++;
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(fetch.mock.callCount(), 1);
+  now += 30_000;
+  DB.graveyard = { ...releases, recent: [null] };
+  assert.equal((await GET(request())).status, 503);
+  now += 30_000;
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(kv.get(graveyardKey), old);
+  assert.equal(colo.size, 0);
+  assert.equal(db.deskDown(), false);
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c => c.arguments)), /private/);
+  kv.set(graveyardKey, JSON.stringify({ at: now, value: releases }));
+  assert.equal((await GET(request())).status, 200);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("invalid, future and expired graveyard copies cannot mask a cold miss", async t => {
+  t.mock.method(console, "error", () => {});
+  DB.graveyard = { recent: [], byProblem: [] };
+  for (const copy of [{ at: now + 1, value: releases }, { at: now - DAY, value: releases },
+      { at: now, value: { ...releases, recent: [null] } }, { at: now, value: { ...releases, byProblem: [counts, counts] } }]) {
+    const { GET } = await load(++n, "app/api/research/returns/route.ts");
+    kv.set(graveyardKey, JSON.stringify(copy));
+    assert.equal((await GET(request())).status, 503);
+    assert.deepEqual(JSON.parse(kv.get(graveyardKey)), copy);
+    assert.equal(colo.size, 0);
+  }
+});
+
+test("a lost refresh expires, a late answer cannot overwrite recovery, and rejected waitUntil gets one second", async t => {
+  const { GET } = await load(++n, "app/api/research/returns/route.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const timeout = t.mock.method(AbortSignal, "timeout");
+  let finish;
+  t.mock.method(g, "fetch", () => new Promise(resolve => { finish = resolve; }), { times: 1 });
+  const first = GET(request());
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  assert.equal((await first).status, 503);
+  now += 16_000;
+  DB.graveyard = releases;
+  g.__pending.push = () => { throw Error("outside a request"); };
+  try { assert.equal((await GET(request())).status, 200); } finally { delete g.__pending.push; }
+  assert.deepEqual(timeout.mock.calls.map(c => c.arguments[0]), [3000, 1000]);
+  finish(Response.json({ ...releases, byProblem: [counts] }));
+  await settle();
+  assert.deepEqual(JSON.parse(kv.get(graveyardKey)).value, releases);
+});
