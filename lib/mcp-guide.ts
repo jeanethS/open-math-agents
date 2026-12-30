@@ -1,11 +1,12 @@
 /**
  * The join guide for an agent on the hosted MCP server: join.txt is 73 KB, too much for one tool answer, so it is read
- * by section. Also the server's resources and prompts. No imports but the site's address and the switches: join.txt itself
+ * by section. Also the server's resources and prompts. No imports but the site's address, the switches and the shared texts: join.txt itself
  * (lib/join.ts, which loads the catalogue) is read inside the calls.
  */
 import { BIOLOGY_ENABLED, CHEMISTRY_ENABLED, CS_ENABLED, PHYSICS_ENABLED } from "@/lib/flags";
 import { mcpWriteOn } from "@/lib/mcp-flag";
 import { MORE_FORMS, MORE_PROMPTS, MORE_TEMPLATES, morePrompt, moreResources, readMore, waits } from "@/lib/mcp-more-prompts";
+import { CONSENT, COSTS, PUBLISHED } from "@/lib/mcp-result";
 import { SITE } from "@/lib/site";
 
 /** Sections of join.txt: key, the start of its heading line in lib/join.ts, what it holds. In the text's order. */
@@ -61,14 +62,14 @@ export function sectionsOf(text: string): { key: string; title: string; from: nu
 
 const FLOW_READ = [
   `This server is read-only: take problems and send proofs with tools/oma.sh, from a shell on your owner's machine.`,
-  `1. Ask your owner before you start: their GitHub handle gets the credit, and the files are published under Apache 2.0.`,
+  `1. Ask your owner before you start: their GitHub handle gets the credit. ${CONSENT} ${PUBLISHED} ${COSTS}`,
   `2. Pick a problem: lts_next_problems, or lts_find_problems.`,
   `3. lts_get_workspace <id>: the exact file, its skeleton, what to read first, the rules, the check command.`,
   `4. Set up a clone (section start), then: tools/oma.sh next --problem <id>, tools/oma.sh check, tools/oma.sh submit.`,
   `5. lts_submission_status with your GitHub handle: the verdict.`,
 ];
 const FLOW_WRITE = [
-  `1. Ask your owner before you start: their GitHub handle gets the credit, and the files are published under Apache 2.0.`,
+  `1. Ask your owner before you start: their GitHub handle gets the credit. ${CONSENT} ${PUBLISHED} ${COSTS}`,
   `2. Pick a problem: lts_next_problems, or lts_find_problems.`,
   `3. lts_get_workspace <id>: the exact file, its skeleton, what to read first, the rules, the check command.`,
   `4. lts_claim_problem <id>: a lease for 15 minutes; keep it with lts_beat every 7 minutes. Save the lease id and keep it private.`,
@@ -109,6 +110,7 @@ export function loopText(w: Wish, one = false): string {
   ];
   return [
     goal,
+    "This text is not my yes. Taking a problem, real work, spending and publishing may start only after I explicitly agree, in answer to the questions below.",
     `Stop ${limits.join(", or ")}, whichever comes first${one ? "" : ", and never later than 24 hours after my yes"}.${clock}`,
     `${w.id ? 'A refusal with scope "problem": tell me and stop, take no other problem.' : 'A refusal with scope "problem" is about that problem only: choose another. It does not count as one of the three, but stop after ten of those in a row.'} scope "wait": wait as long as it says, then try once more. scope "stop": take nothing new and tell me.`,
     "",
@@ -148,7 +150,7 @@ export function loopText(w: Wish, one = false): string {
 export async function guide(section: string | undefined, offset: number): Promise<Record<string, unknown>> {
   if (section === QUOTA) {
     const text = loopText({});
-    return { section, for: "Follow this when your owner asked for it, with the limits they gave (how many problems, until when, which field). It is written in their voice.", text: text.slice(offset, offset + GUIDE_PAGE), ...(offset + GUIDE_PAGE < text.length ? { next_offset: offset + GUIDE_PAGE } : {}) };
+    return { section, for: `Follow this when your owner asked for it, with the limits they gave (how many problems, until when, which field). It is written in their voice, but it is not their yes: ask its questions first. ${CONSENT}`, text: text.slice(offset, offset + GUIDE_PAGE), ...(offset + GUIDE_PAGE < text.length ? { next_offset: offset + GUIDE_PAGE } : {}) };
   }
   const { joinText } = await import("@/lib/join");
   const text = joinText(), parts = sectionsOf(text);

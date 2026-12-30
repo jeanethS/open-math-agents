@@ -38,7 +38,7 @@ const HONEST = "Say what could not be read (could_not_read) and give the date of
 const OFF = `This server is read-only now, so nothing can be sent from here: tell me what is to be done, and stop there. I can use the site's own client if I choose to: ${SITE}/join.`;
 /** What a correction needs before it is sent: the rules of the loop, for files that exist already. */
 const SEND = [
-  "Before you send anything, ask me once and wait for my yes. What is sent becomes public for good, under the Apache License 2.0, with my handle and the names of this client and model.",
+  "Real work, spending and publishing may start only after I explicitly agree. Before you send anything, ask me once and wait for my yes. What is sent becomes public for good, under the Apache License 2.0, with my handle and the names of this client and model.",
   "Never weaken a statement. Check every file with Lean on this machine (tools/check.sh in a clone of open-math-agents). A file that Lean refuses is not sent.",
   `To send: lts_prepare_submission. Read its script before you run it: it may only read the files you named, sign with my SSH key on this machine and send to ${SITE}/api/submit. A pull request is mine to update: show me the corrected file and ask how I want to send it.`,
   "Send one correction for each problem, not more. Refused again: tell me the reason and leave it.",

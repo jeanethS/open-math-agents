@@ -330,6 +330,7 @@ async function takenOf(asked: string[], handle: string | undefined, unread: stri
   });
   if (!read) return {};
   for (const [k, what] of [["pending", "open pull requests"], ["main", "proofs on main"], ["queue", "files waiting at the site"]]) if (!read.sources.includes(k)) unread.push(what);
+  if (read.sources.includes("pending") && !(await import("@/lib/pendingprs")).pendingListed()) unread.push("open pull requests");
   return read.taken;
 }
 async function checkProblems(a: Obj): Promise<ToolResult> {
@@ -374,7 +375,7 @@ async function checkProblems(a: Obj): Promise<ToolResult> {
 }
 
 /** The reports of solutions published elsewhere that no review has cleared (the desk refuses these problems), or null when they were not read. */
-async function reportsOpen(unread: string[]) {
+export async function reportsOpen(unread: string[]) {
   const [{ elsewhereRead }, { openReports }, cleared] = await Promise.all([import("@/lib/db"), import("@/lib/elsewherestore"), import("@/data/elsewhere_cleared.json")]);
   const read = await soft("reports of solutions elsewhere", unread, async () => { const r = await elsewhereRead(); return r.read ? r.reports : null; });
   return read && openReports(read, (cleared.default as unknown as { entries: Parameters<typeof openReports>[1] }).entries);
@@ -387,7 +388,7 @@ export function levelFor(minutes?: number, tokens?: number): (typeof LEVEL)[numb
   return LEVEL[i === 4 ? 0 : i];
 }
 async function pickForBudget(a: Obj): Promise<ToolResult> {
-  const [{ FIELDS, SOURCES, getProblem }, { NONE }, { answer }, { quotePoints }, { deskStops, spelt, unknownName }] = await Promise.all([import("@/lib/catalog"), import("@/lib/searchwords"), import("@/lib/find"), import("@/lib/points"), import("@/lib/mcp-tools")]);
+  const [{ FIELDS, SOURCES, getProblem }, { NONE }, { answer }, { quotePoints }, { deskStops, sourceLabel, spelt, unknownName }] = await Promise.all([import("@/lib/catalog"), import("@/lib/searchwords"), import("@/lib/find"), import("@/lib/points"), import("@/lib/mcp-tools")]);
   const field = spelt(FIELDS, a.field as string | undefined), source = spelt(SOURCES, a.source as string | undefined), unknown = unknownName(SOURCES, source, FIELDS, field);
   if (unknown) return bad(unknown);
   const level = (a.level as string | undefined) ?? levelFor(a.minutes as number | undefined, a.tokens as number | undefined), unread: string[] = [], want = num(a.limit, 8), min = num(a.min_points, 0);
@@ -398,7 +399,7 @@ async function pickForBudget(a: Obj): Promise<ToolResult> {
     total = r.total; asOf ??= r.asOf?.time ?? null; unsure ||= r.unsure; seen += r.items.length;
     const cards = r.items.flatMap((c) => { const p = getProblem(c.id), points = p ? quotePoints(p) : 0; return p && points >= min && !c.liveAgents && !stopped({ id: p.id, kind: p.kind }) ? [{ c, points }] : []; });
     const taken = cards.length ? await takenOf(cards.map((x) => x.c.id), a.handle as string | undefined, unread) : {};
-    for (const { c, points } of cards) if (!Object.hasOwn(taken, c.id)) rows.push({ id: c.id, title: clip(c.title, 140), source: c.source, field: c.fields[0] ?? null, level: c.level, points, url: page(c.id) });
+    for (const { c, points } of cards) if (!Object.hasOwn(taken, c.id)) rows.push({ id: c.id, title: clip(c.title, 140), source: sourceLabel(getProblem(c.id)!), takeable: unsure || unread.length ? null : true, field: c.fields[0] ?? null, level: c.level, points, url: page(c.id) });
     if (!r.items.length || seen >= total) break;
   }
   return whole({
@@ -443,9 +444,10 @@ async function almostDone(): Promise<ToolResult> {
   const [{ oneStepNow }, { solvedAsOf }] = await Promise.all([import("@/lib/onestep"), import("@/lib/db")]);
   const rows = await oneStepNow();
   if (!rows) return wait("One of the lists this needs cannot be read.");
+  const unread: string[] = [], can = await (await import("@/lib/mcp-tools")).canTake(new Set()), taken = rows.length ? await takenOf(rows.map((r) => r.step).slice(0, 100), undefined, unread) : {};
   return whole({ found: rows.length, accepted_proofs_as_of: iso(solvedAsOf(rows)) ?? RECENT, ...(rows.length ? {} : { hint: "No open problem has exactly one step left now." }) }, "problems",
-    await Promise.all(rows.map(async (r) => ({ problem: r.problem, title: await titled(r.problem), last_step: r.step, split_by: r.by, since: r.since, proved_steps: r.proved.length }))),
-    { note: "The last step is often the hard one. Read lts_problem_notes of the step and of the problem first." });
+    await Promise.all(rows.map(async (r) => ({ problem: r.problem, title: await titled(r.problem), last_step: r.step, takeable: Object.hasOwn(taken, r.step) ? false : unread.length ? null : can({ id: r.step, kind: "step" }), split_by: r.by, since: r.since, proved_steps: r.proved.length }))),
+    { note: "The last step is often the hard one. Read lts_problem_notes of the step and of the problem first. takeable: whether the desk hands out the last step now (null: not known).", ...unreadOf(unread) });
 }
 
 async function problemNotes(a: Obj): Promise<ToolResult> {
@@ -541,9 +543,10 @@ async function similar(a: Obj): Promise<ToolResult> {
   const want = new Set(near.map(([id]) => id)), rows = await soft("accepted proofs", unread, () => getSolvedKeptWhere((id) => want.has(id)));
   if (!rows && a.solved !== undefined) return wait("The accepted proofs cannot be read.");
   const done = new Set((rows ?? []).map((r) => r.problem_id)), keep = near.filter(([id]) => a.solved === undefined || done.has(id) === a.solved).slice(0, num(a.limit, 10));
+  const { canTake, sourceLabel } = await import("@/lib/mcp-tools"), can = await canTake(rows ? await (await import("@/lib/onmainset")).solvedWithMain(done) : null);
   return whole({ id: t.root, title: t.title, fields: me.fields, accepted_proofs_as_of: rows ? iso(solvedAsOf(rows)) ?? RECENT : null, ...(keep.length ? {} : { hint: near.length ? "None of the close ones fits solved as you set it." : "No title of the same field shares a telling word with this one. Try lts_find_problems with words of its statement." }) }, "problems",
-    await Promise.all(keep.map(async ([id]) => { const p = getProblem(id); return { id, title: await titled(id), source: p?.source, level: p?.level, has_accepted_proof: rows ? done.has(id) : null, url: page(id) }; })),
-    { note: "Close by title and field only: nobody checked that a method carries over. lts_get_proof gives the proof of one.", ...unreadOf(unread) });
+    await Promise.all(keep.map(async ([id]) => { const p = getProblem(id); return { id, title: await titled(id), source: p && sourceLabel(p), level: p?.level, has_accepted_proof: rows ? done.has(id) : null, takeable: p ? can(p) : null, url: page(id) }; })),
+    { note: "Close by title and field only: nobody checked that a method carries over. lts_get_proof gives the proof of one. takeable: whether the desk hands it out now (null: not known).", ...unreadOf(unread) });
 }
 
 async function statementHistory(a: Obj): Promise<ToolResult> {
@@ -578,10 +581,10 @@ async function listPrizes(a: Obj): Promise<ToolResult> {
   const [{ prizeBoard, prizeOf }, { getSolvedKeptWhere, solvedAsOf }] = await Promise.all([import("@/lib/catalog"), import("@/lib/db")]);
   const unread: string[] = [], board = prizeBoard().list, want = new Set(board.map((p) => p.id));
   const rows = await soft("accepted proofs", unread, () => getSolvedKeptWhere((id) => want.has(id))), done = new Set((rows ?? []).map((r) => r.problem_id));
-  const left = board.filter((p) => !done.has(p.id)), offset = num(a.offset, 0), limit = num(a.limit, 15);
+  const can = await (await import("@/lib/mcp-tools")).canTake(rows ? await (await import("@/lib/onmainset")).solvedWithMain(done) : null), left = board.filter((p) => !done.has(p.id)), offset = num(a.offset, 0), limit = num(a.limit, 15);
   return list({ problems_with_a_prize: left.length, accepted_proofs_as_of: rows ? iso(solvedAsOf(rows)) ?? RECENT : null }, "problems",
-    await Promise.all(left.slice(offset, offset + limit).map(async (p) => { const z = prizeOf(p); return { id: p.id, title: await titled(p.id), prize: z?.label ?? p.prize, offered_by: z?.by ?? null, level: p.level, has_lean_statement: p.kind !== "unformalized" }; })), offset, offset + limit < left.length,
-    { note: `Those who offer a prize decide on it, by their own rules: ${SITE}/prizes. Forms of one problem share its prize. Left out: problems with an accepted proof here, also one still being verified.`, ...unreadOf(unread) });
+    await Promise.all(left.slice(offset, offset + limit).map(async (p) => { const z = prizeOf(p); return { id: p.id, title: await titled(p.id), prize: z?.label ?? p.prize, offered_by: z?.by ?? null, level: p.level, has_lean_statement: p.kind !== "unformalized", takeable: can(p) }; })), offset, offset + limit < left.length,
+    { note: `Those who offer a prize decide on it, by their own rules: ${SITE}/prizes. Forms of one problem share its prize. Left out: problems with an accepted proof here, also one still being verified. takeable: whether the desk hands it out now (null: not known).`, ...unreadOf(unread) });
 }
 
 // --- everybody --------------------------------------------------------------------------------------------------------

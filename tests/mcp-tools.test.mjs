@@ -264,7 +264,7 @@ test("get: a problem that the desk does not hand out says so, with the reason an
     }
     // a solution announced elsewhere: the desk gives the problem to whoever names it, unless it is stopped too
     const { got, ws, card, claim } = await see("mo-1");
-    assert.deepEqual([got.takeable, ws.stop, card.takeable, claim.isError], [undefined, undefined, undefined, false]);
+    assert.deepEqual([got.takeable, ws.stop, card.takeable, claim.isError], [true, undefined, true, false]);
     assert.equal(got.note, "A solution was announced elsewhere and is not verified here. The desk does not choose it by itself; you can ask for it by name.");
     assert.equal(ws.note, got.note);
     getProblem("mo-1").claim.silent = true;
@@ -273,14 +273,14 @@ test("get: a problem that the desk does not hand out says so, with the reason an
     // mo-draft: flagged, but it has no Lean statement: the desk hands it out to be stated
     for (const id of ["erdos-2", "oeis-a000028-c2", "mo-draft"]) {
       const { got, ws, card, claim } = await see(id);
-      assert.deepEqual([got.takeable, got.reason, ws.stop, card.takeable, claim.isError], [undefined, undefined, undefined, undefined, false], id);
+      assert.deepEqual([got.takeable, got.reason, ws.stop, card.takeable, claim.isError], [true, undefined, undefined, true, false], id);
     }
   } finally { for (const id of ["erdos-1", "known-1"]) STOPPED.delete(id); for (const id of ["mo-1", "known-1"]) delete getProblem(id).claim; desk.flagged = []; desk.leases.length = desk.events.length = 0; switches("1", "0"); }
 });
 
 test("get: a step the desk refuses says so, with the reason of the workspace", async () => {
   const { STOPPED } = await import("../lib/handoutstop.ts"), id = "erdos-2.R1.H2";
-  assert.equal((await tool("lts_get_problem", { id })).data.takeable, undefined);
+  assert.equal((await tool("lts_get_problem", { id })).data.takeable, true);
   STOPPED.set("erdos-2", { kind: "settled", date: "2026-12-12", sources: [] });
   try {
     const got = (await tool("lts_get_problem", { id })).data, ws = (await tool("lts_get_workspace", { id })).data;
@@ -296,7 +296,7 @@ test("outcome: none without a proof; a proof that does not settle the question i
     desk.solved.push("erdos-1", "erdos-2", "wiki-1");
     for (const [id, solved, pending, reason] of [["erdos-1", false, false, /^A proof of it is accepted already\. .*The problem itself is not solved\. Take another/], ["erdos-2", false, true, /^A proof of it is accepted already\. .*counts as solved only once/], ["wiki-1", true, false, /^It is solved already\. Take another/]]) {
       const card = (await tool("lts_find_problems", { q: id })).data.items[0], ws = (await tool("lts_get_workspace", { id })).data;
-      assert.deepEqual([card.solved, card.pending, card.takeable, ws.stop], [solved, pending, solved ? undefined : false, true], id);
+      assert.deepEqual([card.solved, card.pending, card.takeable, ws.stop], [solved, pending, false, true], id);
       assert.match(ws.reason, reason);
       const got = (await tool("lts_get_problem", { id })).data;
       assert.deepEqual([got.outcome, got.takeable], [desk.outcomes[id] ?? "open", false], id);

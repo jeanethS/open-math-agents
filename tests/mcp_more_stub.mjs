@@ -17,6 +17,7 @@ const EXTRA = {
 };
 const NEW = {
   "@/lib/waiting": `export const ${F("siteWaiting", "(M) => M.waiting")};`,
+  "@/lib/withdrawn": "export const withdrawnFrom = (id) => (globalThis.__mcpDesk.more.gone.includes(id) ? { id, why: 'EXAMPLE ONLY', list: 'cs' } : null);",
   "@/lib/waitingcore": "export const waitingOn = () => true;",
   "@/lib/opsstatus": `export const ${F("opsView", "(M) => M.ops")};`,
   "@/lib/otherprs": "export const getOthers = async () => ({ at: new Date().toISOString(), others: [{ pr: 777, title: 'Physics result: phys-1', by: 'alice', since: '2026-12-29T00:00:00Z', kind: 'physics' }] });",
@@ -34,7 +35,7 @@ const NEW = {
 };
 export const more = {
   fail: new Set(), empty: new Set(), at: Date.parse("2026-12-30T08:00:00Z"), profiles: {}, board: [], windows: {}, shares: {}, reports: {}, days: [{ day: "2026-12-30", claims: 5, released: 1, submitted: 3, solved: 2, reduced: 1, people: 4 }, { day: "2026-12-29", claims: 9, released: 2, submitted: 6, solved: 4, reduced: 0, people: 7 }], waiting: [2, 0, 0], ops: { sample: null, hours: [] },
-  slow: null, pending: {}, prs: [], queue: { running: 4, queued: 40, perHour: 80 }, merged: {}, oneStep: [], words: {}, people: {}, feed: { at: Date.now(), items: [{ k: "e0", t: Date.parse("2026-12-30T07:00:00Z"), kind: "back", title: "EXAMPLE ONLY", href: "/p/mo-1", by: "dan" }], refusals: true }, briefs: {},
+  slow: null, pending: {}, listed: true, gone: [], prs: [], queue: { running: 4, queued: 40, perHour: 80 }, merged: {}, oneStep: [], words: {}, people: {}, feed: { at: Date.now(), items: [{ k: "e0", t: Date.parse("2026-12-30T07:00:00Z"), kind: "back", title: "EXAMPLE ONLY", href: "/p/mo-1", by: "dan" }], refusals: true }, briefs: {},
 };
 /** Adds these to the stubs of tests/mcp_stub.mjs, once its desk exists. */
 export function extend(stubs) {

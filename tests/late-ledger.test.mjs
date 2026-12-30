@@ -20,7 +20,8 @@ const STUBS = {
       getFull = async (id) => (IDS.includes(id) ? make(id) : null), inOrder = () => IDS.map(make), resolveId = () => null, prizeOf = () => null, skeleton = () => "", reductionSkeleton = () => "", proofPath = () => "";
     export const search = async ({ solved, solvedFilter, kind = "open", offset = 0 }) => { const items = IDS.filter((id) => (solvedFilter === "only" ? solved.has(id) : solvedFilter === "hide" ? !solved.has(id) : true)).map(make); return { total: items.length, items: offset || kind !== "open" ? [] : items }; };`,
   "@/lib/outcome": "export const outcomeOf = () => 'open', reviewOf = () => null, communityCheckOf = () => null, statementUnderReview = () => false, shownSolved = (solved, _k, id) => solved.has(id);",
-  "@/lib/pendingprs": "export const getPending = async () => new Map();",
+  "@/lib/withdrawn": "export const withdrawnFrom = () => null;",
+  "@/lib/pendingprs": "export const getPending = async () => new Map(), pendingListed = () => true;",
 };
 const query = (u) => { try { return new URL(u).search; } catch { return ""; } };
 registerHooks({

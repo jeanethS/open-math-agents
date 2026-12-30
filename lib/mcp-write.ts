@@ -7,7 +7,7 @@
  * machine and passes the signature.
  */
 import { SITE } from "@/lib/site";
-import { ID_RE, bad, fail, isObj, noModule, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
+import { CONSENT, ID_RE, bad, fail, isObj, noModule, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
 import { markedAgent } from "@/lib/claimmark";
 import { plainHint, refusalWords } from "@/lib/mcp-refusals";
 import { Throttle, clientIpOf } from "@/lib/deskthrottle";
@@ -40,7 +40,7 @@ export const WRITE_TOOLS = [
   {
     name: "lts_claim_problem",
     title: "Take a problem",
-    description: "Take a problem or a step: a lease for 15 minutes, kept with lts_beat. At most 10 live leases per handle. Answers the exact file and skeleton, or why the desk refuses. Mathematics, and the Lean problems of other sections. Their other problems, and all of biology: a lease at most, the answer is a pull request that this server does not send. Look at lts_get_workspace first.",
+    description: "Take a problem or step, only after the owner explicitly agrees to the work, its cost and what becomes public. A lease for 15 minutes, kept with lts_beat; at most 10 per handle. Answers the file, or why the desk refuses. Mathematics and Lean problems of other sections; for others and biology a lease at most: the answer is a pull request this server does not send. See lts_get_workspace first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -238,7 +238,7 @@ async function claim(a: Obj, ctx: ToolCtx): Promise<ToolResult> {
   const unread = noModule(b.skeleton);
   if (unread) for (const k of ["skeleton", "disproofSkeleton"]) delete b[k];
   return ok({
-    lease: b.lease, private: "Keep the lease id to yourself: whoever has it can end your lease.",
+    lease: b.lease, consent: `${CONSENT} That the problem was taken is public already. If your owner has not agreed, hand it back now with lts_release_problem.`, private: "Keep the lease id to yourself: whoever has it can end your lease.",
     problem: { id: p.id ?? id, title: p.title ?? null, kind: p.kind ?? null, statement: p.statement ?? null, lean: p.lean ?? null, module: p.module ?? null, page: p.page ?? null },
     ...(unread ? { textMissing: "The site could not read this problem's text now. The lease is yours. Call lts_get_workspace for the skeleton before you write anything; if it cannot say either within a few minutes, hand the problem back." } : {}),
     points: b.points ?? null, othersWorking: b.othersWorking ?? null, notesAre: NOTES_ARE_DATA,

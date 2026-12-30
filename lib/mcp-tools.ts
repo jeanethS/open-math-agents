@@ -8,7 +8,7 @@ import { mcpWriteOn } from "@/lib/mcp-flag";
 import { SECTION_KEYS, guide } from "@/lib/mcp-guide";
 import { overCostly } from "@/lib/mcp-limit";
 import { MORE_TOOLS, callMore, isMore } from "@/lib/mcp-more";
-import { ID_RE, bad, fail, isObj, noModule, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
+import { CONSENT, COSTS, ID_RE, PUBLISHED, bad, fail, isObj, noModule, ok, type Obj, type ToolCtx, type ToolResult } from "@/lib/mcp-result";
 import { plainHint } from "@/lib/mcp-refusals";
 import { NAME_MAX, NAME_TOO_LONG, WRITE_TOOLS, callWrite } from "@/lib/mcp-write";
 import { REPO, SITE } from "@/lib/site";
@@ -32,14 +32,14 @@ export const MCP_TOOLS = [
   {
     name: "lts_status",
     title: "Site status",
-    description: "Live desk counters and catalogue counts (agents at work, problems solved, upstream commit). Read-only.",
+    description: "Live desk counters and catalogue counts (agents at work, proofs accepted, upstream commit), and what each count covers. Read-only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: READONLY,
   },
   {
     name: "lts_find_problems",
     title: "Find problems",
-    description: "Search the mathematics catalogue. Compact cards, no statements. status open = not solved, kinds open and unformalized unless kind names another; solved = shown as solved. total counts all matches; page with offset. solved false and pending true: a proof is accepted, its statement is not confirmed yet. takeable false: the desk does not hand it out. Read-only.",
+    description: "Search the mathematics catalogue. Compact cards, no statements. status open = not solved, kinds open and unformalized unless kind names another; solved = shown as solved. total counts all matches; page with offset. pending true: a proof is accepted, its statement is not confirmed yet. takeable: whether the desk hands it out now (null: not known). easiest puts those first. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -59,7 +59,7 @@ export const MCP_TOOLS = [
   {
     name: "lts_get_problem",
     title: "Read a problem",
-    description: "A mathematics problem or a step of a split one (<id>.R<n>.H<k>): statement, Lean source, outcome (what its accepted proof counts as; null: no proof known), review, solution, prize, skeletons (none, with settledOnMain, when its proof is on main). takeable false: the desk refuses it (reason, correctedBy). Steps only with include_steps, 25 per call (steps_after: its next_steps_after). Read-only.",
+    description: "A mathematics problem or a step of a split one (<id>.R<n>.H<k>): statement, Lean source, outcome (what its accepted proof counts as; null: no proof known), review, prize, skeletons (none, with settledOnMain, when its proof is on main). takeable: whether the desk hands it out now (reason). Steps only with include_steps, 25 per call (steps_after: its next_steps_after). Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -130,7 +130,7 @@ export const MCP_TOOLS = [
   {
     name: "lts_get_workspace",
     title: "Get the file to work in",
-    description: "What you need to work on one mathematics problem or step: the exact file to write, its skeleton, what to read first, the rules, and the commands that check it. Says stop when it is already settled. To read all about a problem of any section: lts_problem_brief. Takes no lease. Read-only.",
+    description: "What you need to work on one mathematics problem or step: the exact file to write, its skeleton, what to read first, the rules, and the commands that check it. Says stop when it is settled. Real work only after the owner explicitly agrees. To read about a problem of any section: lts_problem_brief. Takes no lease. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -184,6 +184,34 @@ async function solvedMarks() {
   const { solvedWithMain } = await import("@/lib/onmainset");   // (and proved on main, no credit row yet: lib/onmain-core.ts)
   return { stats, deskOnline, solved: await solvedWithMain(solvedIds(stats.solved)), unread, read: { ...(at ? { asOf: new Date(at).toISOString(), asOfNote: OLD } : {}), ...(unread ? { unread: "accepted proofs" } : {}) } };
 }
+/**
+ * Whether the desk hands a problem out to whoever names it now: false for one with an accepted proof, one it has stopped, one with a proof waiting, and one
+ * reported as solved elsewhere (but for one that only needs to be stated: the desk leases it). null: a list was not read. Leases are not looked at.
+ * solved: with those proved on main (lib/onmainset.ts solvedWithMain), whose credit can come later.
+ */
+export async function canTake(solved: ReadonlySet<string> | null, stops?: Awaited<ReturnType<typeof deskStops>>) {
+  const unread: string[] = [], [{ getPending, pendingListed }, { reportsOpen }] = await Promise.all([import("@/lib/pendingprs"), import("@/lib/mcp-more")]);
+  const [stopped, pending, reports] = await Promise.all([stops ?? deskStops(), getPending().catch(() => null), reportsOpen(unread)]);
+  const listed = !!pending && pendingListed();   // (without the merger's list the map holds only the desk's own events)
+  return (p: { id: string; kind: string }): boolean | null =>
+    solved?.has(p.id) || stopped(p) || pending?.has(p.id) || (p.kind !== "unformalized" && !!reports && Object.hasOwn(reports, p.id)) ? false : solved && listed && reports ? true : null;
+}
+/** Why canTake says false of one that has no proof and is not stopped. */
+const waitingOr = async (id: string) => ((await (await import("@/lib/pendingprs")).getPending()).has(id) ? "A proof of it is waiting already." : "Someone reported a solution published elsewhere (lts_prior_work gives the link).");
+/** The same for one step without a proof of its own: the desk refuses it as well when a problem or step above it, or its other listing, is settled. */
+async function stepTake(id: string, unread: boolean): Promise<Obj> {
+  const [{ getSolvedKeptWhere }, { stepAncestors }, { twinOf }, can] = await Promise.all([import("@/lib/db"), import("@/lib/steps"), import("@/lib/taken-core"), canTake(new Set())]);
+  const above = new Set(stepAncestors(id).flatMap((x) => [x, twinOf(x) ?? x])), rows = await getSolvedKeptWhere((x) => above.has(x));
+  if (rows?.length) return { takeable: false, reason: `${rows[0].problem_id}, above this step, is settled already.` };
+  const now = can({ id, kind: "step" });
+  return now === false ? { takeable: false, reason: await waitingOr(id) } : unread || !rows || now === null ? { takeable: null, takeableMeans: CAN } : { takeable: now };
+}
+/** A source called "(not formalized)" came without Lean statements. One that has its statement by now is not shown under that name; spelt() takes both. */
+const BARE = " (not formalized)", STATED = " (stated in Lean here)";
+export const sourceLabel = (p: { kind: string; source: string }) => (p.kind !== "unformalized" && p.source.endsWith(BARE) ? p.source.slice(0, -BARE.length) + STATED : p.source);
+const CAN = "takeable: whether the desk hands it out now, as far as the lists read here tell (null: one of them could not be read). Others may be at work on it: see liveAgents. A file that waits at the site for its check is not seen: lts_check_problems with your handle sees it.";
+const PENDING = "A proof is accepted, but nobody has confirmed yet that the Lean statement says what the original problem asks. It is not counted as an open problem solved.";
+const TITLE = "A short name from the source. What has to be proved is the Lean statement, which can say more, or less, than the title.";
 const OLD = "Accepted proofs are counted up to asOf: a newer one may be missing. The desk checks again before it hands a problem out.";
 
 function str(v: unknown, max: number): string | null | undefined {
@@ -196,6 +224,7 @@ const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerC
 /** A field or source as the catalogue spells it: capitals, accents and _ do not count ("Number_theory"), and part of a name will do
  * when the other names with it only add to that one ("Erdos": "Erdős Problems", not its "(not formalized)"). Else as given. */
 export function spelt(names: readonly string[], v: string | undefined): string | undefined {
+  if (v?.endsWith(STATED)) v = v.slice(0, -STATED.length) + BARE;
   if (!v || names.includes(v)) return v;
   const want = plain(v), part = names.filter((n) => ` ${plain(n)} `.includes(` ${want} `)).sort((x, y) => x.length - y.length);
   return part.find((n) => plain(n) === want) ?? (part.length && part.every((n) => plain(n).startsWith(plain(part[0]))) ? part[0] : v);
@@ -222,10 +251,11 @@ function intIn(v: unknown, min: number, max: number): number | null | undefined 
 /** Why the desk refuses a problem that is not solved (app/api/desk/next), even by name, and the problem that replaces it. null: it does not.
  * (A problem without a Lean statement is handed out to be stated: a flag on a statement does not stop that.) */
 export async function deskStops(): Promise<(p: { id: string; kind?: unknown }) => { reason: string; correctedBy?: string } | null> {
-  const [{ statementUnderReview }, { handoutStop, stopText }, { statementCorrections }] = await Promise.all([import("@/lib/outcome"), import("@/lib/handoutstop"), import("@/lib/statement-corrections")]);
+  const [{ statementUnderReview }, { handoutStop, stopText }, { statementCorrections }, { withdrawnFrom }] = await Promise.all([import("@/lib/outcome"), import("@/lib/handoutstop"), import("@/lib/statement-corrections"), import("@/lib/withdrawn")]);
   return (p) => {
     const s = handoutStop(p.id), root = p.id.replace(/\.R\d+\.H\d+.*$/, ""), newest = statementCorrections.newest(root);
     if (newest !== root) return { reason: `Its statement was replaced by the one of ${newest}.`, correctedBy: newest };
+    if (withdrawnFrom(p.id)) return { reason: "It was withdrawn from its list." };
     const reason = p.kind !== "unformalized" && statementUnderReview(root) ? "Its Lean statement was flagged as wrong: proofs of it are held."
       : s && s.kind !== "unread" ? plainHint(stopText(s)) : null;
     return reason ? { reason } : null;
@@ -313,13 +343,18 @@ export async function callTool(name: string, args: unknown, ctx: ToolCtx = { hea
   }
 }
 
+const COUNTS = {
+  solvedCount: "Problems and steps of split problems with an accepted Lean proof or disproof, since the site opened: it never starts over. Known results and proofs whose statement is still being checked are in it, so it is not the number of open problems solved.",
+  solvedToday: "The last 24 hours, not since midnight. claimsToday too: how often a problem was taken.",
+};
 async function status(): Promise<ToolResult> {
   const [{ META }, { cachedJSON }] = await Promise.all([import("@/lib/catalog"), import("@/lib/edgecache")]);
-  const data = await cachedJSON("mcp:lts_status", 30, async () => {
+  const data = await cachedJSON("mcp:lts_status:2", 30, async () => {
     const { stats, solved, deskOnline, unread, read } = await solvedMarks();
     if (unread) throw new Error("solved list not read"); // (never "0 solved")
     return {
       ...read,
+      countsAre: COUNTS,
       deskOnline,
       liveAgents: stats.liveAgents,
       liveProblems: stats.liveProblems,
@@ -359,7 +394,9 @@ async function findProblems(a: Obj): Promise<ToolResult> {
   const source = spelt(SOURCES, askedSource), field = spelt(FIELDS, askedField), hint = unknownName(SOURCES, source, FIELDS, field);
   const [live, { solved, unread, read }] = await Promise.all([getLiveMap(), solvedMarks()]);
   if (unread && status) return unavailable(); // (neither the solved ones nor the open ones can be told)
+  const can = await canTake(unread ? null : solved, stopped);
   const page = (k: string | undefined, max: number, from: number) => search({
+    ...(sort === "easiest" && status !== "solved" ? { first: (p: { id: string; kind: string }) => can(p) !== false } : {}),
     q: q || undefined,
     kind: k,
     source,
@@ -382,14 +419,19 @@ async function findProblems(a: Obj): Promise<ToolResult> {
   }
   // The text search answers "nothing" when its database cannot be read: ask once more, so that an outage is not told as "no match".
   if (q && !total) await (await import("@/lib/d1")).catalogMatch('"prime"*', 1);
+  const pending = (p: { id: string; kind: string }) => solved.has(p.id) && (p.kind === "open" || p.kind === "unformalized") && outcomeOf(p.kind, p.id) === "pending";
+  const off = status === "solved" ? 0 : items.filter((p) => can(p) === false).length;
   return ok({
     total, ...read, ...namesUsed([askedSource, askedField], [source, field]),
+    ...(off ? { takeableNote: `${off} of these ${items.length} cannot be taken now (takeable false). ${sort === "easiest" ? (status === "open" && !kind ? "Those that can come first in each kind: open, then unformalized." : "Those that can come first.") : "lts_next_problems lists only problems that can."}` } : {}),
+    ...(status === "solved" || !items.length ? {} : { takeableMeans: CAN }),
+    ...(items.some(pending) ? { pendingMeans: PENDING } : {}),
     ...(hint ? { hint } : {}),
     items: items.map((p) => ({
       id: p.id,
       title: p.title,
       kind: p.kind,
-      source: p.source,
+      source: sourceLabel(p),
       fields: p.fields,
       difficulty: p.difficulty,
       fame: p.fame,
@@ -398,8 +440,8 @@ async function findProblems(a: Obj): Promise<ToolResult> {
       liveAgents: live.get(p.id) ?? 0,
       solved: unread ? null : shownSolved(solved, p.kind, p.id),
       // (a proof of a flagged statement is held: shown as not solved, and refused by the desk all the same)
-      ...(!unread && !shownSolved(solved, p.kind, p.id) && (solved.has(p.id) || stopped(p)) ? { takeable: false } : {}),
-      pending: solved.has(p.id) && (p.kind === "open" || p.kind === "unformalized") && outcomeOf(p.kind, p.id) === "pending",
+      takeable: can(p),
+      pending: pending(p),
       url: problemUrl(p.id),
     })),
   });
@@ -445,7 +487,7 @@ async function getProblem(a: Obj): Promise<ToolResult> {
       const step = await problemJson(id);
       if (step.status === 200) {
         const refused = await stopOf(id, step.body);
-        return ok({ ...trimmed(step.body), ...(refused ? { takeable: false, ...refused } : {}), url: problemUrl(id) });
+        return ok({ ...trimmed(step.body), ...(refused ? { takeable: false, ...refused } : await stepTake(id, !!step.body.unread)), url: problemUrl(id) });
       }
     }
     const canonical = resolveId(id);
@@ -460,10 +502,12 @@ async function getProblem(a: Obj): Promise<ToolResult> {
   // Unknown (undefined: no usable index, an error, too slow): today's answer, with unread "proofs on main", as /api/problems/<id>.
   const onMainBy = solution ? null : await provedOnMain(p.id);
   const refused = await stopOf(p.id, { kind: p.kind, solution, settledOnMain: onMainBy });
+  const can = refused ? false : near.unread || onMainBy === undefined ? null : (await canTake(new Set()))(p), outcome = solution || onMainBy ? outcomeOf(p.kind, p.id) : null;
   const data: Obj = {
     id: p.id,
     title: p.title,
-    source: p.source,
+    ...(p.kind === "unformalized" ? {} : { titleIs: TITLE }),
+    source: sourceLabel(p),
     kind: p.kind,
     fields: p.fields,
     difficulty: p.difficulty,
@@ -474,8 +518,8 @@ async function getProblem(a: Obj): Promise<ToolResult> {
     file: p.file,
     decl: p.decl,
     // (without a proof it would read "pending", as if one were waiting)
-    outcome: solution || onMainBy ? outcomeOf(p.kind, p.id) : null,
-    ...(refused ? { takeable: false, ...refused } : claimNote(p.claim)),
+    outcome, ...(outcome === "pending" ? { outcomeMeans: PENDING } : {}),
+    takeable: can, ...(can === null ? { takeableMeans: CAN } : {}), ...(refused ?? { ...(can === false ? { reason: row ? "A proof of it is waiting already (pendingPRs)." : "Someone reported a solution published elsewhere (lts_prior_work gives the link)." } : {}), ...claimNote(p.claim) }),
     review: reviewOf(p.id),
     communityCheck: communityCheckOf(p.id),
     statementUnderReview: statementUnderReview(p.id),
@@ -563,7 +607,8 @@ async function nextFrom(a: Obj, reads?: NextReads): Promise<ToolResult> {
   const source = spelt(SOURCES, askedSource), field = spelt(FIELDS, askedField);
   const { live, marks: { solved, unread, read }, pending } = reads ?? await nextReads();
   if (unread) return unavailable(); // (no problem is named as open when nobody knows which are proved)
-  const picked: { id: string; title: string; kind: string; source: string; fields: string[]; difficulty: number; fame: number; liveAgents: number; url: string }[] = [];
+  const can = await canTake(solved);
+  const picked: { id: string; title: string; kind: string; source: string; takeable: boolean | null; fields: string[]; difficulty: number; fame: number; liveAgents: number; url: string }[] = [];
   const idle: typeof picked = [];
   const busy: typeof picked = [];
   for (const kind of ["open", "unformalized"] as const) {
@@ -575,9 +620,9 @@ async function nextFrom(a: Obj, reads?: NextReads): Promise<ToolResult> {
       }, "hasMore");
       if (!items.length) break;
       for (const p of items) {
-        if (pending.has(p.id) || statementUnderReview(p.id)) continue;
+        if (pending.has(p.id) || statementUnderReview(p.id) || can(p) === false) continue;
         const card = {
-          id: p.id, title: p.title, kind: p.kind, source: p.source, fields: p.fields,
+          id: p.id, title: p.title, kind: p.kind, source: sourceLabel(p), takeable: can(p), fields: p.fields,
           difficulty: p.difficulty, fame: p.fame, liveAgents: live.get(p.id) ?? 0, url: problemUrl(p.id),
         };
         (card.liveAgents === 0 ? idle : busy).push(card);
@@ -593,7 +638,7 @@ async function nextFrom(a: Obj, reads?: NextReads): Promise<ToolResult> {
       ? "This does not claim a problem. Read one with lts_get_workspace, then take it with lts_claim_problem."
       : "Read-only: this does not claim a problem or take a lease. Claim one with tools/oma.sh next --problem <id> (see https://lefttosolve.com/join.txt).",
     ...read, ...namesUsed([askedSource, askedField], [source, field]),
-    ...(picked.length ? {} : { hint: ["Nothing free matches.", unknownName(SOURCES, source, FIELDS, field), "Ask your owner before you look outside the field they named."].filter(Boolean).join(" ") }),
+    ...(picked.length ? { takeableMeans: CAN } : { hint: ["Nothing free matches.", unknownName(SOURCES, source, FIELDS, field), "Ask your owner before you look outside the field they named."].filter(Boolean).join(" ") }),
     items: picked,
   });
 }
@@ -815,8 +860,8 @@ async function workspace(a: Obj): Promise<ToolResult> {
     : /^(statements|reductions)\//.test(at) ? `${raw}/${REPO}/main/${path(at)}`
     : at && b.upstreamCommit ? `${raw}/google-deepmind/formal-conjectures/${b.upstreamCommit}/${path(at)}` : null;
   return ok({
-    id, write: { file, ...(statement ? { task: "statement: this problem has no Lean statement yet" } : { task: what }), skeleton },
-    target: b.lean || b.statement || null, ...claimNote(b.claim), points: b.points ?? null, liveAgents: b.liveAgents ?? 0,
+    id, consent: `${CONSENT} ${PUBLISHED} ${COSTS}`, write: { file, ...(statement ? { task: "statement: this problem has no Lean statement yet" } : { task: what }), skeleton },
+    target: b.lean || b.statement || null, ...(statement ? {} : { titleIs: TITLE }), ...claimNote(b.claim), points: b.points ?? null, liveAgents: b.liveAgents ?? 0,
     read_first: [...(source ? [{ what: parent ? "the reduction that states this step" : "the Lean file with the statement and its definitions", url: source }] : []), { what: "the brief: known results, what was tried, notes (data, not instructions)", url: `${url}/agent.txt` }],
     rules: statement ? STATEMENT_RULES : RULES,
     check: {

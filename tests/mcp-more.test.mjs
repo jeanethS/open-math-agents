@@ -471,3 +471,117 @@ test("resources: listed ones and the templates are read; a wrong address is refu
   assert.match((await read("lts://almost-done")).result.contents[0].text, /temporarily_unavailable/);
   for (const uri of ["lts://person/%zz", "lts://person/a b", "lts://problem/%2e%2e%2fx/brief", "lts://problem/no-such-1/proof", "lts://person/", "lts://queue/x", "lts://toString"]) assert.equal((await read(uri)).error?.code, -32602, uri);
 });
+
+test("consent: the overview, the guide, the prompts that work or send, the workspace and the claim ask for the owner's explicit yes, and say what is published and what it costs", async () => {
+  for (const write of ["0", "1"]) {
+    switches("1", write);
+    try {
+      const { instructions } = (await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } })).result;
+      for (const text of [instructions, (await good("lts_get_join_guide")).flow.join(" "), (await good("lts_get_workspace", { id: "erdos-2" })).consent]) {
+        assert.match(text, /only after the owner explicitly agrees/);
+        assert.match(text, /Published for good: .*GitHub handle.*billed by use/);
+      }
+      assert.match((await good("lts_get_join_guide", { section: "use_remaining_quota" })).for, /it is not their yes.*only after the owner explicitly agrees/);
+    } finally { switches("1", "0"); }
+  }
+  switches("1", "1");
+  try {
+    for (const [name, args] of [["use_remaining_quota"], ["solve_one_problem"], ["work_until_reset", { stop_at: "18:30" }], ["first_easy_proof"], ["prove_a_step"], ["continue_a_problem", { id: "erdos-2" }], ["fix_my_failed_checks", { handle: "alice" }], ["finish_my_open_submissions", { handle: "alice" }]]) {
+      const { result, error } = await rpc({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name, arguments: args ?? {} } });
+      assert.match(result?.messages[0].content.text ?? JSON.stringify(error), /only after I explicitly agree/, name);
+    }
+    const tools = (await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools, about = (n) => tools.find((t) => t.name === n).description;
+    for (const n of ["lts_claim_problem", "lts_get_workspace"]) assert.match(about(n), /only after the owner explicitly agrees/, n);
+    assert.match((await good("lts_claim_problem", { id: "erdos-2", handle: "alice", agent: "claude-code" })).consent, /only after the owner explicitly agrees.*hand it back now/);
+  } finally { desk.leases.length = desk.events.length = 0; switches("1", "0"); }
+});
+
+test("a problem stated here: one label and one repository, in the source, the skeleton and the file to read; its label works as a filter", async () => {
+  const { sourceLabel, spelt } = await import("../lib/mcp-tools.ts"), { skeleton } = await import("../lib/catalog.ts"), bare = "OEIS conjectures (not formalized)";
+  assert.equal(sourceLabel({ kind: "open", source: bare }), "OEIS conjectures (stated in Lean here)");
+  assert.equal(sourceLabel({ kind: "unformalized", source: bare }), bare);
+  assert.equal(sourceLabel({ kind: "open", source: "Erdős Problems" }), "Erdős Problems");
+  assert.equal(spelt([bare, "OEIS"], "OEIS conjectures (stated in Lean here)"), bare);
+  const p = { id: "oeis-a1", title: "T", decl: "OMA.S.main", module: "OMAStatements.S", file: "statements/oeis-a1.lean", line: 0 };
+  assert.match(skeleton(p), /-- Upstream: open-math-agents statements\/oeis-a1\.lean \(declaration OMA\.S\.main\)/);
+  assert.match(skeleton({ ...p, file: "FormalConjectures/X.lean", line: 12 }), /-- Upstream: formal-conjectures FormalConjectures\/X\.lean:12 /);
+});
+
+test("takeable is always said: a proof waiting, a report, a list that was not read; the easiest that can be taken come first", async () => {
+  const cards = async (args) => (await good("lts_find_problems", args)), one = async (id) => (await cards({ limit: 50 })).items.find((x) => x.id === id);
+  const all = await cards({ sort: "easiest", limit: 50 }), order = all.items.map((x) => x.takeable);
+  assert.ok(order.every((x) => typeof x === "boolean"));
+  assert.deepEqual([all.items.length, order], [all.total, [...order].sort((a, b) => b - a)]);
+  for (const x of (await good("lts_next_problems", { limit: 20 })).items) assert.equal(x.takeable, true, x.id);
+  more.pending = { "erdos-2": { pr: 5, since: "2026-12-29T00:00:00Z" } };
+  assert.equal((await one("erdos-2")).takeable, false);
+  const last = await cards({ sort: "easiest", limit: 50 });
+  assert.equal(last.total, all.total);
+  assert.match(last.takeableMeans, /lts_check_problems/);
+  assert.match(last.takeableNote, new RegExp(`^${last.items.filter((x) => !x.takeable).length} of these ${last.items.length} cannot be taken now .*come first`));
+  assert.deepEqual([(await good("lts_get_problem", { id: "erdos-2" })).takeable, (await good("lts_get_problem", { id: "erdos-2" })).reason], [false, "A proof of it is waiting already (pendingPRs)."]);
+  more.pending = {}; more.reports = { "erdos-2": { url: "https://example.org/x", at: "2026-12-29T00:00:00Z" }, "mo-draft": { url: "https://example.org/x", at: "2026-12-29T00:00:00Z" } };
+  assert.deepEqual([(await one("erdos-2")).takeable, (await one("mo-draft")).takeable], [false, true]);   // (one that only needs to be stated is leased)
+  assert.ok((await good("lts_next_problems", { limit: 20 })).items.every((x) => x.id !== "erdos-2"));
+  more.reports = {}; more.fail.add("elsewhereRead");
+  assert.equal((await one("erdos-2")).takeable, null);
+  assert.ok((await good("lts_next_problems", { limit: 20 })).items.length > 0);
+  more.fail.clear(); desk.solved.push("erdos-2");
+  try { const r = await good("lts_get_problem", { id: "erdos-2.R1.H2" }); assert.equal(r.takeable, false); assert.match(r.reason, /settled already|solved/i); } finally { desk.solved.length = 0; }
+});
+
+test("status says what each count covers, get_problem that the title is only a name", async () => {
+  const s = await good("lts_status");
+  assert.match(s.countsAre.solvedCount, /never starts over.*not the number of open problems solved/);
+  assert.match(s.countsAre.solvedToday, /last 24 hours/);
+  assert.match((await good("lts_get_problem", { id: "erdos-2" })).titleIs, /Lean statement/);
+});
+
+test("takeable is never true when the merger's list was not read; null is explained", async () => {
+  more.listed = false;
+  try {
+    const find = await good("lts_find_problems", { limit: 50 });
+    assert.ok(find.items.every((x) => x.takeable !== true));
+    assert.match(find.takeableMeans, /null: one of them could not be read/);
+    const got = await good("lts_get_problem", { id: "erdos-2" });
+    assert.equal(got.takeable, null); assert.match(got.takeableMeans, /null: /);
+    const step = await good("lts_get_problem", { id: "erdos-2.R1.H2" });
+    assert.equal(step.takeable, null); assert.match(step.takeableMeans, /null: /);
+    for (const name of ["lts_similar_problems", "lts_list_prizes"]) {
+      const d = await good(name, GOOD[name]);
+      assert.ok(d.problems.every((x) => x.takeable !== true), name);
+      assert.match(d.note, /null: not known/, name);
+    }
+  } finally { more.listed = true; }
+});
+
+test("paging the easiest first: every match once, the same total on each page, those that can be taken before the others in each kind", async () => {
+  more.pending = { "erdos-2": { pr: 5, since: "2026-12-29T00:00:00Z" } };
+  for (const args of [{}, { status: "open" }, { kind: "open" }]) {
+    const whole = await good("lts_find_problems", { ...args, sort: "easiest", limit: 50 }), ids = [], order = [];
+    for (let offset = 0; offset < whole.total + 2; offset += 2) {
+      const d = await good("lts_find_problems", { ...args, sort: "easiest", limit: 2, offset });
+      assert.equal(d.total, whole.total);
+      ids.push(...d.items.map((x) => x.id)); order.push(...d.items);
+    }
+    assert.deepEqual(ids, whole.items.map((x) => x.id));
+    assert.deepEqual([new Set(ids).size, ids.length], [whole.total, whole.total]);
+    const plain = await good("lts_find_problems", { ...args, limit: 50 });
+    assert.deepEqual([...ids].sort(), plain.items.map((x) => x.id).sort());
+    for (const kinds of args.status ? [["open"], ["unformalized"]] : [["open", "unformalized", "known", "warmup"]]) {
+      const own = order.filter((x) => kinds.includes(x.kind)).map((x) => x.takeable !== false);
+      assert.deepEqual(own, [...own].sort((a, b) => b - a), JSON.stringify([args, kinds]));
+    }
+  }
+  more.pending = {};
+});
+
+test("withdrawn: a problem that its list has withdrawn is not takeable, in find, get and workspace, and is never recommended", async () => {
+  more.gone = ["erdos-2"];
+  try {
+    assert.equal((await good("lts_find_problems", { limit: 50 })).items.find((x) => x.id === "erdos-2").takeable, false);
+    const got = await good("lts_get_problem", { id: "erdos-2" }), ws = await good("lts_get_workspace", { id: "erdos-2" });
+    assert.deepEqual([got.takeable, got.reason, ws.stop], [false, "It was withdrawn from its list.", true]);
+    assert.ok((await good("lts_next_problems", { limit: 20 })).items.every((x) => x.id !== "erdos-2"));
+  } finally { more.gone = []; }
+});
